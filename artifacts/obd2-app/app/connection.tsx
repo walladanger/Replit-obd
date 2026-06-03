@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -42,6 +43,8 @@ export default function ConnectionScreen() {
     isAdapterScanning,
     scanForAdapters,
     bleAvailable,
+    bluetoothPermission,
+    bluetoothPermissionMessage,
     vehicles,
     activeVehicleId,
     startDemo,
@@ -318,6 +321,29 @@ export default function ConnectionScreen() {
           <View style={[styles.errorCard, { backgroundColor: colors.destructive + "18", borderColor: colors.destructive + "44" }]}>
             <Ionicons name="alert-circle" size={16} color={colors.destructive} />
             <Text style={[styles.errorText, { color: colors.destructive }]}>{connectError}</Text>
+          </View>
+        )}
+
+        {/* Bluetooth permission denied banner */}
+        {bluetoothPermission === "denied" && bluetoothPermissionMessage && (
+          <View style={[styles.permissionCard, { backgroundColor: colors.warning + "18", borderColor: colors.warning + "44" }]}>
+            <View style={styles.permissionHeader}>
+              <Ionicons name="bluetooth-outline" size={18} color={colors.warning} />
+              <Text style={[styles.permissionTitle, { color: colors.warning }]}>
+                Bluetooth Permission Required
+              </Text>
+            </View>
+            <Text style={[styles.permissionMessage, { color: colors.mutedForeground }]}>
+              {bluetoothPermissionMessage}
+            </Text>
+            <TouchableOpacity
+              onPress={() => Linking.openSettings()}
+              style={[styles.permissionBtn, { backgroundColor: colors.warning }]}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="settings-outline" size={14} color="#fff" />
+              <Text style={styles.permissionBtnText}>Open Settings</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -656,6 +682,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   errorText: { fontFamily: "Inter_400Regular", fontSize: 13, flex: 1, lineHeight: 19 },
+
+  permissionCard: {
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 10,
+  },
+  permissionHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  permissionTitle: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
+  permissionMessage: { fontFamily: "Inter_400Regular", fontSize: 12, lineHeight: 18 },
+  permissionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 8,
+  },
+  permissionBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 13, color: "#fff" },
 
   primaryBtn: {
     flexDirection: "row",

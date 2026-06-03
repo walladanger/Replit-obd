@@ -16,8 +16,12 @@
  *   Expo — requires a custom dev client (EAS Build), NOT Expo Go
  */
 
-import { Platform } from "react-native";
+import { Platform, PermissionsAndroid } from "react-native";
 import type { ITransport, DiscoveredAdapter } from "./types";
+
+export type BluetoothPermissionResult =
+  | { granted: true }
+  | { granted: false; message: string };
 
 const NUS_SERVICE  = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
 const NUS_WRITE    = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
@@ -52,6 +56,78 @@ function getBleManager(): any {
 
 export function isBleAvailable(): boolean {
   return Platform.OS !== "web" && getBleManager() !== null;
+}
+
+/**
+ * Request runtime Bluetooth permissions before scanning.
+ *
+ * Android 12+ (API 31+): requests BLUETOOTH_SCAN + BLUETOOTH_CONNECT.
+ * Android <12           : requests ACCESS_FINE_LOCATION.
+ * iOS                   : checks BleManager state; the OS prompts automatically
+ *                         on first use, but "Unauthorized" / "PoweredOff" are
+ *                         surfaced so the UI can tell the user what to do.
+ * Web                   : always returns granted (no BLE available anyway).
+ */
+export async function requestBluetoothPermissions(): Promise<BluetoothPermissionResult> {
+  if (Platform.OS === "web") return { granted: true };
+
+  if (Platform.OS === "android") {
+    const apiLevel = typeof Platform.Version === "number" ? Platform.Version : parseInt(Platform.Version, 10);
+
+    if (apiLevel >= 31) {
+      const results = await PermissionsAndroid.requestMultiple([
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+      ]);
+      const allGranted = Object.values(results).every(
+        (r) => r === PermissionsAndroid.RESULTS.GRANTED
+      );
+      if (allGranted) return { granted: true };
+      return {
+        granted: false,
+        message:
+          "Bluetooth access was denied. Open Settings → Apps → [this app] → Permissions and enable Nearby Devices.",
+      };
+    } else {
+      const result = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+      );
+      if (result === PermissionsAndroid.RESULTS.GRANTED) return { granted: true };
+      return {
+        granted: false,
+        message:
+          "Location access is required for Bluetooth scanning on Android. Open Settings → Apps → [this app] → Permissions and enable Location.",
+      };
+    }
+  }
+
+  if (Platform.OS === "ios") {
+    const manager = getBleManager();
+    if (!manager) return { granted: true };
+    return new Promise((resolve) => {
+      const sub = manager.onStateChange((state: string) => {
+        sub.remove();
+        if (state === "PoweredOn") {
+          resolve({ granted: true });
+        } else if (state === "Unauthorized") {
+          resolve({
+            granted: false,
+            message:
+              "Bluetooth access is not allowed. Go to Settings → Privacy & Security → Bluetooth and enable access for this app.",
+          });
+        } else if (state === "PoweredOff") {
+          resolve({
+            granted: false,
+            message: "Bluetooth is turned off. Enable Bluetooth in Control Center or Settings to scan for adapters.",
+          });
+        } else {
+          resolve({ granted: true });
+        }
+      }, true);
+    });
+  }
+
+  return { granted: true };
 }
 
 /**

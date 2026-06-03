@@ -32,6 +32,7 @@ import {
   connectWifiAdapter,
   isBleAvailable,
   makeWifiAdapter,
+  requestBluetoothPermissions,
   WIFI_DEFAULT_HOST,
   WIFI_DEFAULT_PORT,
 } from "@/services/elm327";
@@ -129,6 +130,7 @@ export interface HealthReport {
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 export type ConnectionMode = "real" | "simulated";
+export type BluetoothPermission = "unknown" | "granted" | "denied";
 
 export { DiscoveredAdapter };
 
@@ -149,6 +151,8 @@ interface OBDContextType {
   isAdapterScanning: boolean;
   scanForAdapters: () => Promise<void>;
   bleAvailable: boolean;
+  bluetoothPermission: BluetoothPermission;
+  bluetoothPermissionMessage: string | null;
 
   // Vehicles
   vehicles: Vehicle[];
@@ -503,6 +507,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [reports, setReports] = useState<HealthReport[]>([]);
 
   const [isRealAdapter, setIsRealAdapter] = useState(false);
+  const [bluetoothPermission, setBluetoothPermission] = useState<BluetoothPermission>("unknown");
+  const [bluetoothPermissionMessage, setBluetoothPermissionMessage] = useState<string | null>(null);
 
   const liveDataRef = useRef<LiveData | null>(null);
   const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -554,10 +560,22 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const scanForAdapters = useCallback(async () => {
     setIsAdapterScanning(true);
     setDiscoveredAdapters([]);
+    setBluetoothPermissionMessage(null);
+
     try {
-      const bleAdapters = isBleAvailable()
-        ? await scanBleAdapters(5000)
-        : [];
+      let bleAdapters: DiscoveredAdapter[] = [];
+
+      if (isBleAvailable()) {
+        const permResult = await requestBluetoothPermissions();
+        if (permResult.granted) {
+          setBluetoothPermission("granted");
+          bleAdapters = await scanBleAdapters(5000);
+        } else {
+          setBluetoothPermission("denied");
+          setBluetoothPermissionMessage(permResult.message);
+        }
+      }
+
       const wifiAdapter = makeWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT);
       setDiscoveredAdapters([...bleAdapters, wifiAdapter]);
     } catch {
@@ -1407,6 +1425,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         isAdapterScanning,
         scanForAdapters,
         bleAvailable: isBleAvailable(),
+        bluetoothPermission,
+        bluetoothPermissionMessage,
         vehicles,
         activeVehicleId,
         setActiveVehicleId,
