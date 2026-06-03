@@ -174,6 +174,9 @@ interface OBDContextType {
   scanAllECUs: () => Promise<void>;
   clearAllECUs: () => Promise<void>;
 
+  // Demo mode — seeds a sample vehicle, connects the simulator, scans, and streams
+  startDemo: () => Promise<void>;
+
   // Legacy DTC flat list (aggregated from ECU scan, for reports)
   dtcs: DTC[];
   isScanning: boolean;
@@ -1218,6 +1221,86 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     await saveEcuResults(cleared);
   }, [ecuScanResults]);
 
+  /**
+   * One-tap demo: seeds a sample VAG vehicle (if the garage is empty), runs the
+   * simulated ELM327 handshake, populates a full ECU scan, and starts the live
+   * data stream — so the entire app can be reviewed without real hardware.
+   * Self-contained (uses refs) to avoid stale-closure sequencing issues.
+   */
+  const startDemo = useCallback(async () => {
+    // 0. Defensively tear down any existing real transport / live stream so the
+    //    demo never crosses over with a real adapter session.
+    pollingActiveRef.current = false;
+    if (streamIntervalRef.current) {
+      clearInterval(streamIntervalRef.current);
+      streamIntervalRef.current = null;
+    }
+    setIsLiveStreaming(false);
+    if (transportRef.current) {
+      try { transportRef.current.close(); } catch {}
+      transportRef.current = null;
+    }
+    if (elm327Ref.current) {
+      try { elm327Ref.current.disconnect(); } catch {}
+      elm327Ref.current = null;
+    }
+
+    // 1. Ensure there is an active vehicle; seed a demo VAG vehicle if needed.
+    let manufacturer: Manufacturer;
+    const existing = vehiclesRef.current.find((v) => v.id === activeVehicleIdRef.current);
+    if (existing) {
+      manufacturer = existing.manufacturer ?? "generic";
+    } else {
+      const demoVehicle: Vehicle = {
+        id: generateId(),
+        year: "2018",
+        make: "Volkswagen",
+        model: "Golf GTI",
+        vin: "WVWZZZ1KZAW000000",
+        engine: "2.0 TSI (CCZB)",
+        color: "Tornado Red",
+        notes: "Demo vehicle — added automatically to preview the app.",
+        manufacturer: "VAG",
+        createdAt: Date.now(),
+      };
+      manufacturer = "VAG";
+      const nextVehicles = [demoVehicle, ...vehiclesRef.current];
+      vehiclesRef.current = nextVehicles;
+      setVehicles(nextVehicles);
+      await saveVehicles(nextVehicles);
+      activeVehicleIdRef.current = demoVehicle.id;
+      setActiveVehicleIdState(demoVehicle.id);
+      await AsyncStorage.setItem("activeVehicleId", demoVehicle.id);
+    }
+
+    // 2. Simulated handshake + connection state.
+    setConnectionStatus("connecting");
+    setDetectedProtocol(null);
+    setAdapterName("Simulated ELM327 (Demo)");
+    await runSimulatedHandshake("Simulated ELM327 (Demo)");
+    isRealModeRef.current = false;
+    setIsRealAdapter(false);
+    setConnectionMode("simulated");
+    setConnectionStatus("connected");
+
+    // 3. Build & briefly animate a full ECU scan for this manufacturer.
+    const fullResults = buildEcuScanResults(manufacturer, liveDataRef.current);
+    setIsSystemScanning(true);
+    setEcuScanResults(fullResults.map((e) => ({ ...e, status: "pending", faultCount: 0, dtcs: [] })));
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < fullResults.length; i++) {
+      const addr = fullResults[i].address;
+      setEcuScanResults((prev) => prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e)));
+      await delay(120);
+      setEcuScanResults((prev) => prev.map((e) => (e.address === addr ? fullResults[i] : e)));
+    }
+    setIsSystemScanning(false);
+    await saveEcuResults(fullResults);
+
+    // 4. Start the simulated live data stream.
+    startLiveStream();
+  }, [runSimulatedHandshake, startLiveStream]);
+
   const dtcs = ecuScanResults.flatMap((e) => e.dtcs);
   const isScanning = isSystemScanning;
 
@@ -1342,6 +1425,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         isSystemScanning,
         scanAllECUs,
         clearAllECUs,
+        startDemo,
         dtcs,
         isScanning,
         reports,

@@ -44,6 +44,7 @@ export default function ConnectionScreen() {
     bleAvailable,
     vehicles,
     activeVehicleId,
+    startDemo,
   } = useOBD();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
@@ -52,6 +53,23 @@ export default function ConnectionScreen() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [wifiHost, setWifiHost] = useState("192.168.0.10");
   const [showWifiEntry, setShowWifiEntry] = useState(false);
+  const [demoStarting, setDemoStarting] = useState(false);
+
+  const handleStartDemo = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setConnectError(null);
+    setDemoStarting(true);
+    try {
+      await startDemo();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      router.push("/");
+    } catch (err: any) {
+      setConnectError(err?.message ?? "Demo failed to start");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setDemoStarting(false);
+    }
+  };
 
   const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
   const manufacturer = activeVehicle?.manufacturer ?? "generic";
@@ -335,6 +353,30 @@ export default function ConnectionScreen() {
             <Text style={[styles.scanBtnText, { color: isAdapterScanning ? colors.foreground : colors.primaryForeground }]}>
               {isAdapterScanning ? "Scanning for Adapters..." : "Scan for Adapters"}
             </Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Demo mode — populate the whole app with simulated data in one tap */}
+        {connectionStatus !== "connected" && connectionStatus !== "connecting" && (
+          <TouchableOpacity
+            onPress={handleStartDemo}
+            disabled={demoStarting}
+            activeOpacity={0.85}
+            style={[styles.demoBtn, { borderColor: colors.primary, backgroundColor: colors.primary + "12" }]}
+          >
+            {demoStarting ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <MaterialCommunityIcons name="play-circle-outline" size={20} color={colors.primary} />
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.demoBtnText, { color: colors.primary }]}>
+                {demoStarting ? "Starting Demo…" : "Try Demo Mode"}
+              </Text>
+              <Text style={[styles.demoBtnSub, { color: colors.mutedForeground }]}>
+                Loads a sample VW Golf GTI with live data & faults — no adapter needed
+              </Text>
+            </View>
           </TouchableOpacity>
         )}
 
@@ -634,6 +676,18 @@ const styles = StyleSheet.create({
     borderRadius: 13,
   },
   scanBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 15 },
+
+  demoBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 13,
+    borderWidth: 1,
+  },
+  demoBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 14 },
+  demoBtnSub: { fontFamily: "Inter_400Regular", fontSize: 11, marginTop: 2 },
 
   sectionTitle: { fontFamily: "Inter_600SemiBold", fontSize: 10, letterSpacing: 0.8 },
 

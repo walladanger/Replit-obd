@@ -113,6 +113,7 @@ export default function DashboardScreen() {
     activeVehicleId,
     pollIntervalMs,
     setPollIntervalMs,
+    startDemo,
   } = useOBD();
 
   const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
@@ -339,6 +340,16 @@ export default function DashboardScreen() {
             >
               <Text style={[styles.connectBtnText, { color: colors.primaryForeground }]}>Connect Adapter</Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                startDemo();
+              }}
+              style={styles.demoLink}
+            >
+              <MaterialCommunityIcons name="play-circle-outline" size={16} color={colors.primary} />
+              <Text style={[styles.demoLinkText, { color: colors.primary }]}>Or try Demo Mode</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -403,4 +414,6 @@ const styles = StyleSheet.create({
   emptyText: { fontFamily: "Inter_400Regular", fontSize: 14, textAlign: "center", lineHeight: 21 },
   connectBtn: { paddingHorizontal: 24, paddingVertical: 12, borderRadius: 10, marginTop: 8 },
   connectBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 14 },
+  demoLink: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4, paddingVertical: 6 },
+  demoLinkText: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
 });
