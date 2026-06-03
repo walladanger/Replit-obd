@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   ActivityIndicator,
   Linking,
@@ -23,8 +24,10 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { useColors } from "@/hooks/useColors";
 import { useOBD, DiscoveredAdapter } from "@/context/OBDContext";
-import { makeWifiAdapter } from "@/services/elm327";
+import { makeWifiAdapter, WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT } from "@/services/elm327";
 import { isWebBluetoothSupported } from "@/services/webBluetooth";
+
+const WIFI_HOST_STORAGE_KEY = "wifiAdapterHost";
 
 export default function ConnectionScreen() {
   const colors = useColors();
@@ -54,9 +57,19 @@ export default function ConnectionScreen() {
   const [btError, setBtError] = useState<string | null>(null);
   const [scanned, setScanned] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
-  const [wifiHost, setWifiHost] = useState("192.168.0.10");
+  const [wifiHost, setWifiHost] = useState(WIFI_DEFAULT_HOST);
+  const [savedWifiHost, setSavedWifiHost] = useState<string | null>(null);
   const [showWifiEntry, setShowWifiEntry] = useState(false);
   const [demoStarting, setDemoStarting] = useState(false);
+
+  useEffect(() => {
+    AsyncStorage.getItem(WIFI_HOST_STORAGE_KEY).then((stored) => {
+      if (stored) {
+        setSavedWifiHost(stored);
+        setWifiHost(stored);
+      }
+    });
+  }, []);
 
   const handleStartDemo = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -119,10 +132,20 @@ export default function ConnectionScreen() {
   };
 
   const handleConnectWifi = async () => {
-    const host = wifiHost.trim() || "192.168.0.10";
-    const adapter = makeWifiAdapter(host, 35000);
+    const host = wifiHost.trim() || WIFI_DEFAULT_HOST;
+    const adapter = makeWifiAdapter(host, WIFI_DEFAULT_PORT);
     setShowWifiEntry(false);
-    await handleConnect(adapter);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setConnectError(null);
+    try {
+      await connect(adapter);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await AsyncStorage.setItem(WIFI_HOST_STORAGE_KEY, host);
+      setSavedWifiHost(host);
+    } catch (err: any) {
+      setConnectError(err?.message ?? "Connection failed");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
   };
 
   const statusColor =
@@ -466,7 +489,15 @@ export default function ConnectionScreen() {
             {/* Wi-Fi host entry */}
             {showWifiEntry && (
               <View style={[styles.wifiEntry, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Wi-Fi Adapter IP</Text>
+                <View style={styles.wifiLabelRow}>
+                  <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Wi-Fi Adapter IP</Text>
+                  {savedWifiHost && wifiHost.trim() === savedWifiHost && (
+                    <View style={[styles.lastUsedBadge, { backgroundColor: colors.primary + "1A" }]}>
+                      <MaterialCommunityIcons name="history" size={11} color={colors.primary} />
+                      <Text style={[styles.lastUsedText, { color: colors.primary }]}>Last used</Text>
+                    </View>
+                  )}
+                </View>
                 <TextInput
                   value={wifiHost}
                   onChangeText={setWifiHost}
@@ -475,7 +506,7 @@ export default function ConnectionScreen() {
                   placeholderTextColor={colors.mutedForeground}
                   style={[styles.wifiInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.secondary }]}
                 />
-                <Text style={[styles.wifiHint, { color: colors.mutedForeground }]}>Port 35000 · Connect to your adapter's Wi-Fi first</Text>
+                <Text style={[styles.wifiHint, { color: colors.mutedForeground }]}>Port {WIFI_DEFAULT_PORT} · Connect to your adapter's Wi-Fi first</Text>
                 <TouchableOpacity
                   onPress={handleConnectWifi}
                   style={[styles.wifiConnectBtn, { backgroundColor: colors.primary }]}
@@ -800,7 +831,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 8,
   },
+  wifiLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   wifiLabel: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
+  lastUsedBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  lastUsedText: { fontFamily: "Inter_600SemiBold", fontSize: 10 },
   wifiInput: {
     fontFamily: "Inter_400Regular",
     fontSize: 14,
