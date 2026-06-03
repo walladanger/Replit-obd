@@ -18,6 +18,19 @@ import {
   buildProtocolSteps,
   getManufacturerProtocol,
 } from "@/protocols";
+import {
+  AT,
+  LIVE_POLL_SEQUENCE,
+  parseDTCs,
+  parseElmVersion,
+  parsePID,
+  parseVoltage,
+} from "@/services/elm327";
+import {
+  OBDTransport,
+  connectViaBluetooth,
+  isWebBluetoothSupported,
+} from "@/services/webBluetooth";
 
 export type Manufacturer = "VAG" | "BMW" | "generic";
 
@@ -114,7 +127,9 @@ interface OBDContextType {
   adapterName: string | null;
   detectedProtocol: string | null;
   protocolSteps: ProtocolDetectionStep[];
+  isRealAdapter: boolean;
   connect: (name: string) => Promise<void>;
+  connectBluetooth: () => Promise<void>;
   disconnect: () => void;
 
   // Vehicles
@@ -368,6 +383,84 @@ const GENERIC_SAMPLE_DTCS: DTC[] = [
   },
 ];
 
+// ─── DTC helpers for real adapter scans ──────────────────────────────────────
+
+function lookupDTCDescription(code: string, manufacturer: Manufacturer): string {
+  // Try VAG dictionary first
+  const vagMatch = VAG_FAULT_CODES.find((f) => f.saeCode === code);
+  if (vagMatch) return vagMatch.description;
+  const bmwMatch = BMW_FAULT_CODES.find(
+    (f) => `BMW-${f.hexCode}` === code || f.saeCode === code
+  );
+  if (bmwMatch) return bmwMatch.description;
+
+  // Generic SAE descriptions for common codes
+  const GENERIC: Record<string, string> = {
+    P0100: "Mass Air Flow Sensor Circuit Malfunction",
+    P0101: "Mass Air Flow Sensor Performance",
+    P0102: "Mass Air Flow Sensor Circuit Low Input",
+    P0103: "Mass Air Flow Sensor Circuit High Input",
+    P0110: "Intake Air Temperature Sensor Malfunction",
+    P0115: "Engine Coolant Temperature Sensor Malfunction",
+    P0120: "Throttle Position Sensor Malfunction",
+    P0130: "O2 Sensor Circuit Malfunction (Bank 1 Sensor 1)",
+    P0131: "O2 Sensor Circuit Low Voltage (Bank 1 Sensor 1)",
+    P0132: "O2 Sensor Circuit High Voltage (Bank 1 Sensor 1)",
+    P0133: "O2 Sensor Circuit Slow Response (Bank 1 Sensor 1)",
+    P0135: "O2 Sensor Heater Circuit Malfunction (Bank 1 Sensor 1)",
+    P0171: "System Too Lean (Bank 1)",
+    P0172: "System Too Rich (Bank 1)",
+    P0174: "System Too Lean (Bank 2)",
+    P0175: "System Too Rich (Bank 2)",
+    P0200: "Injector Circuit Malfunction",
+    P0261: "Cylinder 1 Injector Circuit Low",
+    P0300: "Random/Multiple Cylinder Misfire Detected",
+    P0301: "Cylinder 1 Misfire Detected",
+    P0302: "Cylinder 2 Misfire Detected",
+    P0303: "Cylinder 3 Misfire Detected",
+    P0304: "Cylinder 4 Misfire Detected",
+    P0320: "Ignition/Distributor Engine Speed Input Circuit Malfunction",
+    P0325: "Knock Sensor 1 Circuit Malfunction",
+    P0340: "Camshaft Position Sensor Circuit Malfunction",
+    P0341: "Camshaft Position Sensor Performance",
+    P0400: "Exhaust Gas Recirculation Flow Malfunction",
+    P0420: "Catalyst System Efficiency Below Threshold (Bank 1)",
+    P0430: "Catalyst System Efficiency Below Threshold (Bank 2)",
+    P0440: "Evaporative Emission System Malfunction",
+    P0441: "Evaporative Emission System Incorrect Purge Flow",
+    P0442: "Evaporative Emission System Small Leak Detected",
+    P0455: "Evaporative Emission System Large Leak Detected",
+    P0500: "Vehicle Speed Sensor Malfunction",
+    P0505: "Idle Control System Malfunction",
+    P0600: "Serial Communication Link Malfunction",
+    P0700: "Transmission Control System Malfunction",
+    P0705: "Transmission Range Sensor Circuit Malfunction",
+    P0710: "Transmission Fluid Temperature Sensor Malfunction",
+  };
+  return GENERIC[code] ?? `Fault code ${code}`;
+}
+
+function codeSeverity(code: string): DTC["severity"] {
+  // Misfires, catalysts, lean/rich = warning; anything that affects drivability = critical
+  const critical = /P03\d\d|P0200|P0261|P06\d\d|P07\d\d/;
+  const info = /P044\d|P045\d/;
+  if (critical.test(code)) return "critical";
+  if (info.test(code)) return "info";
+  return "warning";
+}
+
+function codeSystem(code: string): string {
+  const first = code.slice(1, 3);
+  const n = parseInt(first, 10);
+  if (n < 2) return "Air Metering";
+  if (n < 3) return "Fuel System";
+  if (n < 4) return "Ignition";
+  if (n < 5) return "Emission";
+  if (n < 6) return "Speed / Idle";
+  if (n < 7) return "Computer / Outputs";
+  return "Transmission";
+}
+
 export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("disconnected");
   const [adapterName, setAdapterName] = useState<string | null>(null);
@@ -381,10 +474,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [isSystemScanning, setIsSystemScanning] = useState(false);
   const [reports, setReports] = useState<HealthReport[]>([]);
 
+  const [isRealAdapter, setIsRealAdapter] = useState(false);
+
   const liveDataRef = useRef<LiveData | null>(null);
   const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vehiclesRef = useRef<Vehicle[]>([]);
   const activeVehicleIdRef = useRef<string | null>(null);
+  const transportRef = useRef<OBDTransport | null>(null);
+  const pollingActiveRef = useRef(false);
 
   useEffect(() => { vehiclesRef.current = vehicles; }, [vehicles]);
   useEffect(() => { activeVehicleIdRef.current = activeVehicleId; }, [activeVehicleId]);
@@ -478,7 +575,124 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     setConnectionStatus("connected");
   }, []);
 
+  // ─── Real Bluetooth connection via Web Bluetooth API ──────────────────────
+  const connectBluetooth = useCallback(async () => {
+    setConnectionStatus("connecting");
+    setAdapterName(null);
+    setDetectedProtocol(null);
+    setIsRealAdapter(false);
+
+    const steps = buildProtocolSteps("Bluetooth OBD Adapter");
+    setProtocolSteps(steps);
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    const updateStep = (
+      id: string,
+      status: ProtocolDetectionStep["status"],
+      text?: string
+    ) => {
+      setProtocolSteps((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, status, ...(text ? { text } : {}) } : s))
+      );
+    };
+
+    let transport: OBDTransport | null = null;
+
+    try {
+      // Step 1 — BLE device picker (browser native dialog)
+      updateStep("connect", "running", "Opening Bluetooth picker…");
+      transport = await connectViaBluetooth();
+      updateStep("connect", "done", `Paired: ${transport.deviceName}`);
+      setAdapterName(transport.deviceName);
+      await delay(200);
+
+      // Step 2 — ATZ reset
+      updateStep("reset", "running", "ATZ — resetting adapter…");
+      const resetResp = await transport.sendCommand(AT.RESET, 5000);
+      const elmVersion = parseElmVersion(resetResp);
+      updateStep("reset", "done", `${elmVersion} OK`);
+      await delay(150);
+
+      // Step 3 — Init commands
+      updateStep("elm", "running", "ATE0 / ATL0 / ATS0…");
+      await transport.sendCommand(AT.ECHO_OFF);
+      await transport.sendCommand(AT.LINEFEEDS_OFF);
+      await transport.sendCommand(AT.SPACES_OFF);
+      updateStep("elm", "done", "Echo off · linefeeds off · spaces off");
+      await delay(150);
+
+      // Step 4 — Headers off for simpler parsing
+      updateStep("headers", "running", "ATH0 — headers off…");
+      await transport.sendCommand(AT.HEADERS_OFF);
+      updateStep("headers", "done", "Headers disabled");
+      await delay(150);
+
+      // Step 5 — Auto-detect protocol
+      updateStep("protocol", "running", "ATSP0 — auto protocol…");
+      await transport.sendCommand(AT.AUTO_PROTOCOL);
+      updateStep("protocol", "done", "ATSP0 — Auto-detect active");
+      await delay(150);
+
+      // Step 6 — Bus init / send first PID to trigger protocol detection
+      updateStep("bus_init", "running", "0100 — initialising bus…");
+      let busInitResp = "";
+      try {
+        busInitResp = await transport.sendCommand("0100", 8000);
+      } catch {
+        busInitResp = "";
+      }
+      const hasBus = !busInitResp.includes("UNABLE") && !busInitResp.includes("ERROR");
+      updateStep("bus_init", hasBus ? "done" : "error", hasBus ? "BUS INIT: OK" : "BUS INIT: no response");
+      await delay(150);
+
+      // Step 7 — Read voltage to confirm comms
+      updateStep("protocol_result", "running", "ATRV — reading voltage…");
+      let vStr = "";
+      try {
+        vStr = await transport.sendCommand(AT.READ_VOLTAGE);
+      } catch {}
+      const volts = parseVoltage(vStr);
+      const activeVehicle = vehiclesRef.current.find((v) => v.id === activeVehicleIdRef.current);
+      const manufacturer = activeVehicle?.manufacturer ?? "generic";
+      const year = activeVehicle?.year ?? "2015";
+      const proto = getManufacturerProtocol(manufacturer, year);
+      setDetectedProtocol(proto);
+      updateStep(
+        "protocol_result",
+        "done",
+        volts !== null ? `${proto} · ${volts.toFixed(1)} V` : proto
+      );
+      await delay(150);
+
+      // Step 8 — ECU count
+      const ecuList = manufacturer === "VAG" ? VAG_ECUS : manufacturer === "BMW" ? BMW_ECUS : [{ name: "ECM" }];
+      updateStep("ecu_count", "done", `${ecuList.length} ECU${ecuList.length !== 1 ? "s" : ""} in database`);
+
+      // Save transport
+      transportRef.current = transport;
+      setIsRealAdapter(true);
+      setConnectionStatus("connected");
+    } catch (err: any) {
+      // User cancelled picker or BLE error
+      if (transport) {
+        try { transport.close(); } catch {}
+      }
+      transportRef.current = null;
+      setIsRealAdapter(false);
+      setConnectionStatus("disconnected");
+      setProtocolSteps([]);
+      throw err; // Re-throw so connection.tsx can show the error
+    }
+  }, []);
+
   const disconnect = useCallback(() => {
+    pollingActiveRef.current = false;
+    if (transportRef.current) {
+      try { transportRef.current.close(); } catch {}
+      transportRef.current = null;
+    }
+    setIsRealAdapter(false);
     setConnectionStatus("disconnected");
     setAdapterName(null);
     setDetectedProtocol(null);
@@ -534,12 +748,62 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const startLiveStream = useCallback(() => {
     if (isLiveStreaming) return;
     setIsLiveStreaming(true);
-    setLiveData(simulateLiveData(null));
-    streamIntervalRef.current = setInterval(() => {
-      const next = simulateLiveData(liveDataRef.current);
-      liveDataRef.current = next;
-      setLiveData(next);
-    }, 500);
+
+    if (transportRef.current) {
+      // ── Real BLE polling loop ──────────────────────────────────────────────
+      pollingActiveRef.current = true;
+      const transport = transportRef.current;
+
+      const PID_TO_FIELD: Record<string, keyof LiveData> = {
+        "010C": "rpm",
+        "010D": "speed",
+        "0105": "coolantTemp",
+        "0104": "engineLoad",
+        "0111": "throttlePosition",
+        "0142": "batteryVoltage",
+        "010F": "intakeAirTemp",
+        "0106": "fuelTrimShortTerm",
+        "0107": "fuelTrimLongTerm",
+        "010B": "intakeManifoldPressure",
+        "0110": "airflowRate",
+        "015C": "oilTemp",
+      };
+
+      (async () => {
+        // Seed with a sensible initial value
+        const initial = simulateLiveData(null);
+        liveDataRef.current = initial;
+        setLiveData(initial);
+
+        while (pollingActiveRef.current && transportRef.current) {
+          for (const pid of LIVE_POLL_SEQUENCE) {
+            if (!pollingActiveRef.current) break;
+            try {
+              const raw = await transport.sendCommand(pid, 3000);
+              const val = parsePID(pid, raw);
+              if (val !== null) {
+                const field = PID_TO_FIELD[pid];
+                if (field) {
+                  const next = { ...liveDataRef.current!, [field]: val };
+                  liveDataRef.current = next;
+                  setLiveData(next);
+                }
+              }
+            } catch {
+              // Timeout or BLE error — keep polling other PIDs
+            }
+          }
+        }
+      })();
+    } else {
+      // ── Simulation fallback ────────────────────────────────────────────────
+      setLiveData(simulateLiveData(null));
+      streamIntervalRef.current = setInterval(() => {
+        const next = simulateLiveData(liveDataRef.current);
+        liveDataRef.current = next;
+        setLiveData(next);
+      }, 500);
+    }
   }, [isLiveStreaming]);
 
   useEffect(() => { liveDataRef.current = liveData; }, [liveData]);
@@ -556,10 +820,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     if (connectionStatus !== "connected") return;
     const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
     const manufacturer = activeVehicle?.manufacturer ?? "generic";
-    const ecuList = manufacturer === "VAG" ? VAG_ECUS : manufacturer === "BMW" ? BMW_ECUS : [{ address: "01", name: "Engine Control Module", shortName: "ECM", system: "Powertrain" }];
+    const ecuList =
+      manufacturer === "VAG"
+        ? VAG_ECUS
+        : manufacturer === "BMW"
+        ? BMW_ECUS
+        : [{ address: "01", name: "Engine Control Module", shortName: "ECM", system: "Powertrain" }];
 
     setIsSystemScanning(true);
-    // Init all as pending
     const initial: EcuScanEntry[] = ecuList.map((ecu) => ({
       ...ecu,
       status: "pending",
@@ -569,28 +837,137 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     }));
     setEcuScanResults(initial);
 
-    const fullResults = buildEcuScanResults(manufacturer, liveDataRef.current);
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-    for (let i = 0; i < ecuList.length; i++) {
-      const addr = ecuList[i].address;
-      // Mark as scanning
-      setEcuScanResults((prev) =>
-        prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e))
-      );
-      await delay(180 + Math.random() * 120);
-      // Apply final result
-      const result = fullResults.find((r) => r.address === addr);
-      if (result) {
+    if (transportRef.current) {
+      // ── Real OBD Mode 03 DTC scan ────────────────────────────────────────
+      const transport = transportRef.current;
+
+      // Pause live polling while scanning
+      pollingActiveRef.current = false;
+      await delay(300);
+
+      // Mode 03 = stored DTCs, Mode 07 = pending DTCs
+      let storedCodes: string[] = [];
+      let pendingCodes: string[] = [];
+      try {
+        const storedResp = await transport.sendCommand("03", 6000);
+        storedCodes = parseDTCs(storedResp);
+      } catch {}
+      try {
+        const pendingResp = await transport.sendCommand("07", 6000);
+        pendingCodes = parseDTCs(pendingResp);
+      } catch {}
+
+      // Map codes to DTC objects and assign to ECM (ECU 01)
+      const toDTC = (code: string, isPending: boolean): DTC => ({
+        code,
+        description: lookupDTCDescription(code, manufacturer),
+        severity: isPending ? "warning" : codeSeverity(code),
+        system: codeSystem(code),
+        pending: isPending,
+        storedAt: Date.now(),
+        ecuAddress: "01",
+        ecuName: "Engine Control Module",
+        frequency: 1,
+      });
+
+      const allDtcs = [
+        ...storedCodes.map((c) => toDTC(c, false)),
+        ...pendingCodes
+          .filter((c) => !storedCodes.includes(c))
+          .map((c) => toDTC(c, true)),
+      ];
+
+      // Animate through ECU list — only ECU 01 gets real faults; rest are "not_found"
+      for (let i = 0; i < ecuList.length; i++) {
+        const addr = ecuList[i].address;
         setEcuScanResults((prev) =>
-          prev.map((e) => (e.address === addr ? result : e))
+          prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e))
+        );
+        await delay(200 + Math.random() * 100);
+
+        const isEngineEcu = addr === "01" || addr === "0x12";
+        const dtcs = isEngineEcu ? allDtcs : [];
+        setEcuScanResults((prev) =>
+          prev.map((e) =>
+            e.address === addr
+              ? {
+                  ...e,
+                  status: dtcs.length > 0 || isEngineEcu ? "found" : "not_found",
+                  faultCount: dtcs.length,
+                  dtcs,
+                  info: generateEcuInfo(addr),
+                }
+              : e
+          )
         );
       }
-    }
 
-    setIsSystemScanning(false);
-    await saveEcuResults(fullResults);
-  }, [connectionStatus, vehicles, activeVehicleId]);
+      // Resume live polling
+      if (isLiveStreaming) {
+        pollingActiveRef.current = true;
+        const poll = async () => {
+          const PID_TO_FIELD: Record<string, keyof LiveData> = {
+            "010C": "rpm", "010D": "speed", "0105": "coolantTemp",
+            "0104": "engineLoad", "0111": "throttlePosition", "0142": "batteryVoltage",
+            "010F": "intakeAirTemp", "0106": "fuelTrimShortTerm",
+          };
+          while (pollingActiveRef.current && transportRef.current) {
+            for (const pid of LIVE_POLL_SEQUENCE) {
+              if (!pollingActiveRef.current) break;
+              try {
+                const raw = await transport.sendCommand(pid, 3000);
+                const val = parsePID(pid, raw);
+                if (val !== null) {
+                  const field = PID_TO_FIELD[pid];
+                  if (field) {
+                    const next = { ...liveDataRef.current!, [field]: val };
+                    liveDataRef.current = next;
+                    setLiveData(next);
+                  }
+                }
+              } catch {}
+            }
+          }
+        };
+        poll();
+      }
+
+      const finalResults = ecuList.map((ecu) => {
+        const isEngine = ecu.address === "01" || ecu.address === "0x12";
+        return {
+          ...ecu,
+          status: (isEngine ? "found" : "not_found") as EcuScanEntry["status"],
+          faultCount: isEngine ? allDtcs.length : 0,
+          dtcs: isEngine ? allDtcs : [],
+          info: generateEcuInfo(ecu.address),
+        };
+      });
+      setIsSystemScanning(false);
+      await saveEcuResults(finalResults);
+    } else {
+      // ── Simulation fallback ────────────────────────────────────────────────
+      const fullResults = buildEcuScanResults(manufacturer, liveDataRef.current);
+
+      for (let i = 0; i < ecuList.length; i++) {
+        const addr = ecuList[i].address;
+        setEcuScanResults((prev) =>
+          prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e))
+        );
+        await delay(180 + Math.random() * 120);
+        const result = fullResults.find((r) => r.address === addr);
+        if (result) {
+          setEcuScanResults((prev) =>
+            prev.map((e) => (e.address === addr ? result : e))
+          );
+        }
+      }
+
+      setIsSystemScanning(false);
+      await saveEcuResults(fullResults);
+    }
+  }, [connectionStatus, vehicles, activeVehicleId, isLiveStreaming]);
 
   const clearAllECUs = useCallback(async () => {
     const cleared = ecuScanResults.map((e) => ({ ...e, dtcs: [], faultCount: 0 }));
@@ -694,7 +1071,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         adapterName,
         detectedProtocol,
         protocolSteps,
+        isRealAdapter,
         connect,
+        connectBluetooth,
         disconnect,
         vehicles,
         activeVehicleId,
