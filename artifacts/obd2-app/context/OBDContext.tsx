@@ -145,6 +145,8 @@ interface OBDContextType {
   connectBluetooth: () => Promise<void>;
   disconnect: () => void;
   connectionMode: ConnectionMode;
+  // Wi-Fi connection quality — round-trip ms of an ATI ping (null when not a live Wi-Fi link)
+  wifiLatencyMs: number | null;
 
   // Adapter discovery
   discoveredAdapters: DiscoveredAdapter[];
@@ -509,6 +511,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [isRealAdapter, setIsRealAdapter] = useState(false);
   const [bluetoothPermission, setBluetoothPermission] = useState<BluetoothPermission>("unknown");
   const [bluetoothPermissionMessage, setBluetoothPermissionMessage] = useState<string | null>(null);
+  const [wifiLatencyMs, setWifiLatencyMs] = useState<number | null>(null);
 
   const liveDataRef = useRef<LiveData | null>(null);
   const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -518,6 +521,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const pollingActiveRef = useRef(false);
   const elm327Ref = useRef<ELM327 | null>(null);
   const isRealModeRef = useRef(false);
+  const latencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => { vehiclesRef.current = vehicles; }, [vehicles]);
   useEffect(() => { activeVehicleIdRef.current = activeVehicleId; }, [activeVehicleId]);
@@ -679,9 +683,45 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     updateStep("ecu_count", "done", "ECU scan ready (generic OBD-II)");
   }, [updateStep]);
 
+  /**
+   * Ping the connected Wi-Fi adapter once with an ATI command and record the
+   * round-trip time. On a transient failure (e.g. a live-poll command is in
+   * flight) the previous reading is kept rather than cleared, to avoid flicker.
+   */
+  const measureWifiLatency = useCallback(async () => {
+    const elm = elm327Ref.current;
+    if (!elm) return;
+    try {
+      const ms = await elm.ping();
+      setWifiLatencyMs(ms);
+    } catch {
+      // Keep the previous reading on transient errors.
+    }
+  }, []);
+
+  /** Start (or restart) the 30 s Wi-Fi latency monitor and take a first reading. */
+  const startWifiLatencyMonitor = useCallback(() => {
+    if (latencyIntervalRef.current) {
+      clearInterval(latencyIntervalRef.current);
+      latencyIntervalRef.current = null;
+    }
+    measureWifiLatency();
+    latencyIntervalRef.current = setInterval(measureWifiLatency, 30000);
+  }, [measureWifiLatency]);
+
+  /** Stop the Wi-Fi latency monitor and clear the reading. */
+  const stopWifiLatencyMonitor = useCallback(() => {
+    if (latencyIntervalRef.current) {
+      clearInterval(latencyIntervalRef.current);
+      latencyIntervalRef.current = null;
+    }
+    setWifiLatencyMs(null);
+  }, []);
+
   const connect = useCallback(async (adapterOrName: DiscoveredAdapter | string) => {
     setConnectionStatus("connecting");
     setDetectedProtocol(null);
+    stopWifiLatencyMonitor();
 
     const isRealAdapter = typeof adapterOrName !== "string";
     const name = isRealAdapter ? adapterOrName.name : adapterOrName;
@@ -707,6 +747,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setIsRealAdapter(true);
         setConnectionMode("real");
         setConnectionStatus("connected");
+        if (adapterOrName.type === "wifi") {
+          startWifiLatencyMonitor();
+        }
         return;
       } catch (err: any) {
         elm327Ref.current = null;
@@ -724,7 +767,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     setIsRealAdapter(false);
     setConnectionMode("simulated");
     setConnectionStatus("connected");
-  }, [runSimulatedHandshake, runRealHandshake]);
+  }, [runSimulatedHandshake, runRealHandshake, startWifiLatencyMonitor, stopWifiLatencyMonitor]);
 
   // ─── Real Bluetooth connection via Web Bluetooth API ──────────────────────
   const connectBluetooth = useCallback(async () => {
@@ -839,6 +882,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
   const disconnect = useCallback(() => {
     pollingActiveRef.current = false;
+    stopWifiLatencyMonitor();
     if (transportRef.current) {
       try { transportRef.current.close(); } catch {}
       transportRef.current = null;
@@ -860,7 +904,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       streamIntervalRef.current = null;
     }
     setLiveData(null);
-  }, []);
+  }, [stopWifiLatencyMonitor]);
 
   const setActiveVehicleId = useCallback(async (id: string) => {
     setActiveVehicleIdState(id);
@@ -1254,6 +1298,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     // 0. Defensively tear down any existing real transport / live stream so the
     //    demo never crosses over with a real adapter session.
     pollingActiveRef.current = false;
+    stopWifiLatencyMonitor();
     if (streamIntervalRef.current) {
       clearInterval(streamIntervalRef.current);
       streamIntervalRef.current = null;
@@ -1322,7 +1367,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
     // 4. Start the simulated live data stream.
     startLiveStream();
-  }, [runSimulatedHandshake, startLiveStream]);
+  }, [runSimulatedHandshake, startLiveStream, stopWifiLatencyMonitor]);
 
   const dtcs = ecuScanResults.flatMap((e) => e.dtcs);
   const isScanning = isSystemScanning;
@@ -1426,6 +1471,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         connectBluetooth,
         disconnect,
         connectionMode,
+        wifiLatencyMs,
         discoveredAdapters,
         isAdapterScanning,
         scanForAdapters,

@@ -105,6 +105,17 @@ export class ELM327 {
     return version || "ELM327";
   }
 
+  /**
+   * Ping the adapter with an ATI (identify) command and return the round-trip
+   * time in milliseconds. Throws if the adapter does not respond or a command
+   * is already in flight.
+   */
+  async ping(timeoutMs = 3000): Promise<number> {
+    const start = Date.now();
+    await this.sendCommand("ATI", timeoutMs);
+    return Date.now() - start;
+  }
+
   /** Read a single OBD PID. Returns parsed bytes and the cleaned raw hex string. */
   async readPID(mode: number, pid: number): Promise<{ bytes: number[]; raw: string }> {
     const cmd = mode.toString(16).padStart(2, "0") + pid.toString(16).padStart(2, "0");

@@ -42,6 +42,7 @@ export default function ConnectionScreen() {
     connectBluetooth,
     disconnect,
     connectionMode,
+    wifiLatencyMs,
     discoveredAdapters,
     isAdapterScanning,
     scanForAdapters,
@@ -207,6 +208,13 @@ export default function ConnectionScreen() {
     return 1;
   };
 
+  // Colour-coded Wi-Fi connection quality from ATI ping round-trip time.
+  const latencyQuality = (ms: number): { color: string; label: string } => {
+    if (ms < 50) return { color: colors.success, label: "Excellent" };
+    if (ms <= 150) return { color: colors.warning, label: "Fair" };
+    return { color: colors.destructive, label: "Poor" };
+  };
+
   const noBleOnPlatform = Platform.OS === "web" || !bleAvailable;
 
   return (
@@ -300,11 +308,25 @@ export default function ConnectionScreen() {
                 : "Use Chrome for real BLE · or run a simulation below"}
             </Text>
             {connectionStatus === "connected" && (
-              <View style={[styles.modeBadge, { backgroundColor: connectionMode === "real" ? colors.success + "22" : colors.warning + "22" }]}>
-                <View style={[styles.modeDot, { backgroundColor: connectionMode === "real" ? colors.success : colors.warning }]} />
-                <Text style={[styles.modeText, { color: connectionMode === "real" ? colors.success : colors.warning }]}>
-                  {connectionMode === "real" ? "Live adapter" : "Simulated"}
-                </Text>
+              <View style={styles.badgeRow}>
+                <View style={[styles.modeBadge, { backgroundColor: connectionMode === "real" ? colors.success + "22" : colors.warning + "22" }]}>
+                  <View style={[styles.modeDot, { backgroundColor: connectionMode === "real" ? colors.success : colors.warning }]} />
+                  <Text style={[styles.modeText, { color: connectionMode === "real" ? colors.success : colors.warning }]}>
+                    {connectionMode === "real" ? "Live adapter" : "Simulated"}
+                  </Text>
+                </View>
+                {wifiLatencyMs !== null && (
+                  <View style={[styles.qualityBadge, { backgroundColor: latencyQuality(wifiLatencyMs).color + "22" }]}>
+                    <MaterialCommunityIcons
+                      name="wifi"
+                      size={11}
+                      color={latencyQuality(wifiLatencyMs).color}
+                    />
+                    <Text style={[styles.qualityText, { color: latencyQuality(wifiLatencyMs).color }]}>
+                      {latencyQuality(wifiLatencyMs).label} · {Math.round(wifiLatencyMs)} ms
+                    </Text>
+                  </View>
+                )}
               </View>
             )}
           </View>
@@ -740,9 +762,12 @@ const styles = StyleSheet.create({
   realBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4 },
   realBadgeText: { fontFamily: "Inter_700Bold", fontSize: 9, letterSpacing: 0.8 },
   statusSub: { fontFamily: "Inter_400Regular", fontSize: 12 },
+  badgeRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, marginTop: 6 },
   modeBadge: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, alignSelf: "flex-start" },
   modeDot: { width: 6, height: 6, borderRadius: 3 },
   modeText: { fontFamily: "Inter_600SemiBold", fontSize: 10 },
+  qualityBadge: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, alignSelf: "flex-start" },
+  qualityText: { fontFamily: "Inter_600SemiBold", fontSize: 10 },
   disconnectBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1 },
   disconnectText: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
 
