@@ -1,0 +1,1 @@
+- [jest-expo in a pnpm workspace](jest-expo-pnpm.md) — making Expo component tests run under pnpm's `.pnpm/` node_modules (transformIgnorePatterns anchor + RNTL v13/setup quirks).
