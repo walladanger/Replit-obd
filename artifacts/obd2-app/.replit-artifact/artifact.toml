@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "OBD2 Diagnostics"
+version = "1.0.0"
+id = "artifacts/obd2-app"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 19113
+
+[services.development]
+run = "pnpm --filter @workspace/obd2-app run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/obd2-app", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/obd2-app", "run", "serve" ]
+
+[services.env]
+PORT = "19113"
+BASE_PATH = "/"
