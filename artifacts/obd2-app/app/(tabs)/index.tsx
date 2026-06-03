@@ -92,10 +92,28 @@ function getPidDefs(manufacturer: Manufacturer): { left: PidDef[]; right: PidDef
   };
 }
 
+const INTERVAL_OPTIONS: Array<{ label: string; value: 200 | 500 | 1000 }> = [
+  { label: "200ms", value: 200 },
+  { label: "500ms", value: 500 },
+  { label: "1s", value: 1000 },
+];
+
 export default function DashboardScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { connectionStatus, liveData, isLiveStreaming, startLiveStream, stopLiveStream, vehicles, activeVehicleId } = useOBD();
+  const {
+    connectionStatus,
+    liveData,
+    rawPidData,
+    isLiveStreaming,
+    isRealAdapter,
+    startLiveStream,
+    stopLiveStream,
+    vehicles,
+    activeVehicleId,
+    pollIntervalMs,
+    setPollIntervalMs,
+  } = useOBD();
 
   const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
   const manufacturer = activeVehicle?.manufacturer ?? "generic";
@@ -113,6 +131,12 @@ export default function DashboardScreen() {
     manufacturer === "VAG" ? { label: "VAG", color: "#3B7DD8" }
     : manufacturer === "BMW" ? { label: "BMW", color: "#1C69D4" }
     : null;
+
+  /** Returns true when a PID key is unsupported by the connected vehicle. */
+  const isUnsupported = (key: keyof LiveData): boolean => {
+    if (!isRealAdapter || !rawPidData) return false;
+    return rawPidData[key] === undefined;
+  };
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -152,13 +176,50 @@ export default function DashboardScreen() {
           />
           <Text style={[styles.streamBtnText, { color: isLiveStreaming ? colors.primaryForeground : colors.foreground }]}>
             {isLiveStreaming
-              ? "Live — Tap to Pause"
+              ? isRealAdapter ? "Live Adapter — Tap to Pause" : "Live — Tap to Pause"
               : connectionStatus === "connected"
               ? "Start Live Data"
               : "Connect Adapter to Start"}
           </Text>
-          {isLiveStreaming && <View style={[styles.liveDot, { backgroundColor: colors.primaryForeground }]} />}
+          {isLiveStreaming && (
+            <View style={styles.livePill}>
+              <View style={[styles.liveDot, { backgroundColor: isRealAdapter ? "#22c55e" : colors.primaryForeground }]} />
+              <Text style={[styles.livePillText, { color: isRealAdapter ? "#22c55e" : colors.primaryForeground }]}>
+                {isRealAdapter ? "REAL" : "SIM"}
+              </Text>
+            </View>
+          )}
         </TouchableOpacity>
+
+        {/* Poll interval selector — only shown while streaming from a real adapter */}
+        {isLiveStreaming && isRealAdapter && (
+          <View style={[styles.intervalRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <MaterialCommunityIcons name="timer-outline" size={14} color={colors.mutedForeground} />
+            <Text style={[styles.intervalLabel, { color: colors.mutedForeground }]}>Poll Interval:</Text>
+            {INTERVAL_OPTIONS.map((opt) => (
+              <TouchableOpacity
+                key={opt.value}
+                onPress={() => setPollIntervalMs(opt.value)}
+                style={[
+                  styles.intervalBtn,
+                  {
+                    backgroundColor: pollIntervalMs === opt.value ? colors.primary : colors.secondary,
+                    borderColor: pollIntervalMs === opt.value ? colors.primary : colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.intervalBtnText,
+                    { color: pollIntervalMs === opt.value ? colors.primaryForeground : colors.foreground },
+                  ]}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
 
         {liveData ? (
           <>
@@ -172,6 +233,8 @@ export default function DashboardScreen() {
               warningThreshold={manufacturer === "BMW" ? 6000 : 5500}
               criticalThreshold={manufacturer === "BMW" ? 7000 : 6500}
               size="large"
+              isLive={isRealAdapter}
+              isUnsupported={isUnsupported("rpm")}
             />
 
             <View style={styles.grid}>
@@ -187,6 +250,8 @@ export default function DashboardScreen() {
                     warningThreshold={p.warning}
                     criticalThreshold={p.critical}
                     decimalPlaces={p.dec ?? 0}
+                    isLive={isRealAdapter}
+                    isUnsupported={isUnsupported(p.key)}
                   />
                 ))}
               </View>
@@ -202,6 +267,8 @@ export default function DashboardScreen() {
                     warningThreshold={p.warning}
                     criticalThreshold={p.critical}
                     decimalPlaces={p.dec ?? 0}
+                    isLive={isRealAdapter}
+                    isUnsupported={isUnsupported(p.key)}
                   />
                 ))}
               </View>
@@ -219,6 +286,8 @@ export default function DashboardScreen() {
                     warningThreshold={p.warning}
                     criticalThreshold={p.critical}
                     decimalPlaces={p.dec ?? 0}
+                    isLive={isRealAdapter}
+                    isUnsupported={isUnsupported(p.key)}
                   />
                 </View>
               ))}
@@ -235,6 +304,8 @@ export default function DashboardScreen() {
                     min={-20}
                     max={80}
                     warningThreshold={60}
+                    isLive={isRealAdapter}
+                    isUnsupported={isUnsupported("intakeAirTemp")}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -246,6 +317,8 @@ export default function DashboardScreen() {
                     max={160}
                     warningThreshold={140}
                     criticalThreshold={155}
+                    isLive={isRealAdapter}
+                    isUnsupported={isUnsupported("oilTemp")}
                   />
                 </View>
               </View>
@@ -301,7 +374,27 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   streamBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 14, flex: 1 },
+  livePill: { flexDirection: "row", alignItems: "center", gap: 4 },
   liveDot: { width: 7, height: 7, borderRadius: 4 },
+  livePillText: { fontFamily: "Inter_700Bold", fontSize: 10, letterSpacing: 0.5 },
+  intervalRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 2,
+  },
+  intervalLabel: { fontFamily: "Inter_500Medium", fontSize: 12, flex: 1 },
+  intervalBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  intervalBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 11 },
   grid: { flexDirection: "row", gap: 10 },
   col: { flex: 1, gap: 10 },
   row: { flexDirection: "row", gap: 10 },

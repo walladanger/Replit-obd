@@ -3,6 +3,8 @@ import { StyleSheet, Text, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
+  withSequence,
   withSpring,
   withTiming,
 } from "react-native-reanimated";
@@ -18,6 +20,8 @@ interface GaugeWidgetProps {
   criticalThreshold?: number;
   decimalPlaces?: number;
   size?: "small" | "large";
+  isLive?: boolean;
+  isUnsupported?: boolean;
 }
 
 export function GaugeWidget({
@@ -30,28 +34,52 @@ export function GaugeWidget({
   criticalThreshold,
   decimalPlaces = 0,
   size = "small",
+  isLive = false,
+  isUnsupported = false,
 }: GaugeWidgetProps) {
   const colors = useColors();
   const progress = useSharedValue(0);
+  const dotOpacity = useSharedValue(1);
 
-  const pct = Math.max(0, Math.min(1, (value - min) / (max - min)));
+  const pct = isUnsupported ? 0 : Math.max(0, Math.min(1, (value - min) / (max - min)));
 
   useEffect(() => {
     progress.value = withSpring(pct, { damping: 15, stiffness: 100 });
   }, [pct]);
 
+  useEffect(() => {
+    if (isLive && !isUnsupported) {
+      dotOpacity.value = withRepeat(
+        withSequence(
+          withTiming(0.2, { duration: 700 }),
+          withTiming(1, { duration: 700 }),
+        ),
+        -1,
+        false,
+      );
+    } else {
+      dotOpacity.value = withTiming(1, { duration: 200 });
+    }
+  }, [isLive, isUnsupported]);
+
   const barStyle = useAnimatedStyle(() => ({
     width: `${progress.value * 100}%`,
+  }));
+
+  const liveDotStyle = useAnimatedStyle(() => ({
+    opacity: dotOpacity.value,
   }));
 
   const isLarge = size === "large";
 
   const isCritical =
-    criticalThreshold !== undefined && value >= criticalThreshold;
+    !isUnsupported && criticalThreshold !== undefined && value >= criticalThreshold;
   const isWarning =
-    !isCritical && warningThreshold !== undefined && value >= warningThreshold;
+    !isUnsupported && !isCritical && warningThreshold !== undefined && value >= warningThreshold;
 
-  const valueColor = isCritical
+  const valueColor = isUnsupported
+    ? colors.mutedForeground
+    : isCritical
     ? colors.destructive
     : isWarning
     ? colors.warning
@@ -68,20 +96,32 @@ export function GaugeWidget({
       style={[
         styles.container,
         {
-          backgroundColor: colors.card,
-          borderColor: colors.border,
+          backgroundColor: isUnsupported ? colors.card + "88" : colors.card,
+          borderColor: isUnsupported ? colors.border + "55" : colors.border,
           padding: isLarge ? 20 : 14,
+          opacity: isUnsupported ? 0.55 : 1,
         },
       ]}
     >
-      <Text
-        style={[
-          styles.label,
-          { color: colors.mutedForeground, fontSize: isLarge ? 12 : 10 },
-        ]}
-      >
-        {label.toUpperCase()}
-      </Text>
+      <View style={styles.labelRow}>
+        <Text
+          style={[
+            styles.label,
+            { color: colors.mutedForeground, fontSize: isLarge ? 12 : 10 },
+          ]}
+          numberOfLines={1}
+        >
+          {label.toUpperCase()}
+        </Text>
+        {isLive && !isUnsupported && (
+          <Animated.View style={[styles.liveDot, liveDotStyle, { backgroundColor: "#22c55e" }]} />
+        )}
+        {isUnsupported && (
+          <View style={[styles.naBadge, { backgroundColor: colors.secondary }]}>
+            <Text style={[styles.naBadgeText, { color: colors.mutedForeground }]}>N/A</Text>
+          </View>
+        )}
+      </View>
       <View style={styles.valueRow}>
         <Text
           style={[
@@ -89,25 +129,29 @@ export function GaugeWidget({
             { color: valueColor, fontSize: isLarge ? 36 : 24 },
           ]}
         >
-          {value.toFixed(decimalPlaces)}
+          {isUnsupported ? "—" : value.toFixed(decimalPlaces)}
         </Text>
-        <Text style={[styles.unit, { color: colors.mutedForeground }]}>
-          {unit}
-        </Text>
+        {!isUnsupported && (
+          <Text style={[styles.unit, { color: colors.mutedForeground }]}>
+            {unit}
+          </Text>
+        )}
       </View>
       <View
         style={[styles.barTrack, { backgroundColor: colors.secondary }]}
       >
-        <Animated.View
-          style={[styles.barFill, barStyle, { backgroundColor: barColor }]}
-        />
+        {!isUnsupported && (
+          <Animated.View
+            style={[styles.barFill, barStyle, { backgroundColor: barColor }]}
+          />
+        )}
       </View>
       <View style={styles.rangeRow}>
         <Text style={[styles.rangeText, { color: colors.mutedForeground }]}>
-          {min}
+          {isUnsupported ? "" : min}
         </Text>
         <Text style={[styles.rangeText, { color: colors.mutedForeground }]}>
-          {max}
+          {isUnsupported ? "NO DATA" : max}
         </Text>
       </View>
     </View>
@@ -119,10 +163,33 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
   },
+  labelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 4,
+  },
   label: {
     fontFamily: "Inter_600SemiBold",
     letterSpacing: 0.8,
-    marginBottom: 4,
+    flex: 1,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginLeft: 4,
+  },
+  naBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    marginLeft: 4,
+  },
+  naBadgeText: {
+    fontFamily: "Inter_600SemiBold",
+    fontSize: 8,
+    letterSpacing: 0.5,
   },
   valueRow: {
     flexDirection: "row",

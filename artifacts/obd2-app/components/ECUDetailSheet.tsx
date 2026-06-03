@@ -29,6 +29,32 @@ interface ECUDetailSheetProps {
 
 type TabKey = "faults" | "blocks" | "info";
 
+/** Each polled OBD-II PID with display metadata for the Live PID Monitor. */
+interface PidInfo {
+  field: keyof LiveData;
+  code: string;
+  name: string;
+  unit: string;
+  fmt: (v: number) => string;
+}
+
+const PID_INFO: PidInfo[] = [
+  { field: "rpm",                    code: "010C", name: "Engine Speed",            unit: "RPM",  fmt: (v) => v.toFixed(0) },
+  { field: "speed",                  code: "010D", name: "Vehicle Speed",           unit: "km/h", fmt: (v) => v.toFixed(0) },
+  { field: "coolantTemp",            code: "0105", name: "Coolant Temperature",     unit: "°C",   fmt: (v) => v.toFixed(0) },
+  { field: "engineLoad",             code: "0104", name: "Engine Load",             unit: "%",    fmt: (v) => v.toFixed(1) },
+  { field: "throttlePosition",       code: "0111", name: "Throttle Position",       unit: "%",    fmt: (v) => v.toFixed(1) },
+  { field: "intakeManifoldPressure", code: "010B", name: "Intake MAP",              unit: "kPa",  fmt: (v) => v.toFixed(0) },
+  { field: "airflowRate",            code: "0110", name: "MAF Air Flow",            unit: "g/s",  fmt: (v) => v.toFixed(2) },
+  { field: "timingAdvance",          code: "010E", name: "Timing Advance",          unit: "°",    fmt: (v) => v.toFixed(1) },
+  { field: "intakeAirTemp",          code: "010F", name: "Intake Air Temperature",  unit: "°C",   fmt: (v) => v.toFixed(0) },
+  { field: "fuelTrimShortTerm",      code: "0106", name: "Short-Term Fuel Trim B1", unit: "%",    fmt: (v) => (v >= 0 ? "+" : "") + v.toFixed(1) },
+  { field: "fuelTrimLongTerm",       code: "0107", name: "Long-Term Fuel Trim B1",  unit: "%",    fmt: (v) => (v >= 0 ? "+" : "") + v.toFixed(1) },
+  { field: "batteryVoltage",         code: "0142", name: "Control Module Voltage",  unit: "V",    fmt: (v) => v.toFixed(2) },
+  { field: "oxygenSensor",           code: "0114", name: "O2 Sensor B1S1",          unit: "V",    fmt: (v) => v.toFixed(3) },
+  { field: "oilTemp",                code: "015C", name: "Engine Oil Temperature",  unit: "°C",   fmt: (v) => v.toFixed(0) },
+];
+
 function getBlockValue(field: MeasuringBlockField, liveData: LiveData | null, seed: number): number {
   if (!liveData) {
     const mid = (field.min + field.max) / 2;
@@ -64,7 +90,6 @@ function getBlockValue(field: MeasuringBlockField, liveData: LiveData | null, se
   if (label.includes("rail pressure")) return 80 + liveData.engineLoad * 0.8;
   if (label.includes("oil pressure")) return 1.5 + liveData.rpm / 3000;
 
-  // Fallback: mid range with deterministic offset from seed
   const range = field.max - field.min;
   return field.min + range * (0.35 + (seed % 30) / 100);
 }
@@ -72,7 +97,7 @@ function getBlockValue(field: MeasuringBlockField, liveData: LiveData | null, se
 export function ECUDetailSheet({ ecu, manufacturer, onClose }: ECUDetailSheetProps) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { liveData } = useOBD();
+  const { liveData, rawPidData, rawPidHex, isRealAdapter } = useOBD();
   const [activeTab, setActiveTab] = useState<TabKey>("faults");
   const [selectedGroupIndex, setSelectedGroupIndex] = useState(0);
 
@@ -178,6 +203,81 @@ export function ECUDetailSheet({ ecu, manufacturer, onClose }: ECUDetailSheetPro
           {/* MEASURING BLOCKS TAB */}
           {activeTab === "blocks" && (
             <>
+              {/* Live PID Monitor — only visible when a real adapter is connected */}
+              {isRealAdapter && (
+                <View style={[styles.pidMonitor, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <View style={styles.pidMonitorHeader}>
+                    <MaterialCommunityIcons name="access-point" size={14} color="#22c55e" />
+                    <Text style={[styles.pidMonitorTitle, { color: colors.foreground }]}>
+                      Live PID Monitor
+                    </Text>
+                    <View style={[styles.liveChip, { backgroundColor: "#22c55e22" }]}>
+                      <Text style={[styles.liveChipText, { color: "#22c55e" }]}>REAL ADAPTER</Text>
+                    </View>
+                  </View>
+
+                  {/* Column headers */}
+                  <View style={[styles.pidRow, styles.pidHeaderRow, { borderBottomColor: colors.border }]}>
+                    <Text style={[styles.pidHeaderText, { color: colors.mutedForeground, flex: 1.6 }]}>PID / NAME</Text>
+                    <Text style={[styles.pidHeaderText, { color: colors.mutedForeground, flex: 1 }]}>RAW RESPONSE</Text>
+                    <Text style={[styles.pidHeaderText, { color: colors.mutedForeground, flex: 0.9, textAlign: "right" }]}>VALUE</Text>
+                  </View>
+
+                  {PID_INFO.map((pid, idx) => {
+                    const hasData = rawPidData !== null && rawPidData[pid.field] !== undefined;
+                    const rawVal = rawPidData?.[pid.field] as number | undefined;
+                    const rawHexStr = rawPidHex?.[pid.field as keyof typeof rawPidHex] ?? "—";
+                    const isEven = idx % 2 === 0;
+
+                    return (
+                      <View
+                        key={pid.code}
+                        style={[
+                          styles.pidRow,
+                          { backgroundColor: isEven ? colors.background + "44" : "transparent" },
+                        ]}
+                      >
+                        {/* PID code + name */}
+                        <View style={{ flex: 1.6 }}>
+                          <Text style={[styles.pidCode, { color: colors.primary }]}>{pid.code}</Text>
+                          <Text style={[styles.pidName, { color: hasData ? colors.foreground : colors.mutedForeground }]} numberOfLines={1}>
+                            {pid.name}
+                          </Text>
+                        </View>
+
+                        {/* Raw hex */}
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[styles.pidHex, { color: hasData ? "#a3e635" : colors.mutedForeground }]}
+                            numberOfLines={2}
+                          >
+                            {rawHexStr}
+                          </Text>
+                        </View>
+
+                        {/* Value or NO DATA badge */}
+                        <View style={{ flex: 0.9, alignItems: "flex-end" }}>
+                          {hasData && rawVal !== undefined ? (
+                            <Text style={[styles.pidValue, { color: colors.foreground }]}>
+                              {pid.fmt(rawVal)}{" "}
+                              <Text style={[styles.pidUnit, { color: colors.mutedForeground }]}>{pid.unit}</Text>
+                            </Text>
+                          ) : (
+                            <View style={[styles.noDataBadge, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
+                              <Text style={[styles.noDataText, { color: colors.mutedForeground }]}>NO DATA</Text>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })}
+
+                  <Text style={[styles.pidFootnote, { color: colors.mutedForeground }]}>
+                    NO DATA = vehicle ECU did not respond to this PID
+                  </Text>
+                </View>
+              )}
+
               {blockDefs.length > 0 ? (
                 <>
                   {/* Group selector */}
@@ -245,6 +345,7 @@ export function ECUDetailSheet({ ecu, manufacturer, onClose }: ECUDetailSheetPro
                               warningThreshold={field.warningThreshold}
                               criticalThreshold={field.criticalThreshold}
                               decimalPlaces={field.decimalPlaces ?? 0}
+                              isLive={isRealAdapter}
                             />
                           );
                         })}
@@ -265,6 +366,7 @@ export function ECUDetailSheet({ ecu, manufacturer, onClose }: ECUDetailSheetPro
                               warningThreshold={field.warningThreshold}
                               criticalThreshold={field.criticalThreshold}
                               decimalPlaces={field.decimalPlaces ?? 0}
+                              isLive={isRealAdapter}
                             />
                           );
                         })}
@@ -275,7 +377,9 @@ export function ECUDetailSheet({ ecu, manufacturer, onClose }: ECUDetailSheetPro
                   <View style={[styles.liveNote, { backgroundColor: colors.card, borderColor: colors.border }]}>
                     <MaterialCommunityIcons name="information-outline" size={13} color={colors.primary} />
                     <Text style={[styles.liveNoteText, { color: colors.mutedForeground }]}>
-                      Values update in real-time when Live Data stream is active
+                      {isRealAdapter
+                        ? "Values are mapped from real OBD-II data polled via the connected adapter"
+                        : "Values update in real-time when Live Data stream is active"}
                     </Text>
                   </View>
                 </>
@@ -354,6 +458,55 @@ const styles = StyleSheet.create({
   empty: { alignItems: "center", gap: 12, paddingTop: 50, paddingHorizontal: 30 },
   emptyTitle: { fontFamily: "Inter_700Bold", fontSize: 17 },
   emptyText: { fontFamily: "Inter_400Regular", fontSize: 13, textAlign: "center", lineHeight: 20 },
+
+  pidMonitor: {
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: "hidden",
+    marginBottom: 4,
+  },
+  pidMonitorHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  pidMonitorTitle: { fontFamily: "Inter_600SemiBold", fontSize: 13, flex: 1 },
+  liveChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  liveChipText: { fontFamily: "Inter_700Bold", fontSize: 9, letterSpacing: 0.8 },
+  pidHeaderRow: { paddingVertical: 6, borderBottomWidth: 1 },
+  pidHeaderText: { fontFamily: "Inter_600SemiBold", fontSize: 9, letterSpacing: 0.6 },
+  pidRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    gap: 4,
+  },
+  pidCode: { fontFamily: "Inter_700Bold", fontSize: 10, letterSpacing: 0.5 },
+  pidName: { fontFamily: "Inter_400Regular", fontSize: 11, marginTop: 1 },
+  pidHex: { fontFamily: "Inter_400Regular", fontSize: 10, fontVariant: ["tabular-nums"] },
+  pidValue: { fontFamily: "Inter_600SemiBold", fontSize: 13, textAlign: "right" },
+  pidUnit: { fontFamily: "Inter_400Regular", fontSize: 10 },
+  noDataBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+    borderWidth: 1,
+  },
+  noDataText: { fontFamily: "Inter_600SemiBold", fontSize: 9, letterSpacing: 0.5 },
+  pidFootnote: {
+    fontFamily: "Inter_400Regular",
+    fontSize: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontStyle: "italic",
+  },
 
   groupSelector: { gap: 8, paddingBottom: 4 },
   groupBtn: {

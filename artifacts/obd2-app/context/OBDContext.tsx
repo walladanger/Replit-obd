@@ -160,9 +160,13 @@ interface OBDContextType {
 
   // Live data
   liveData: LiveData | null;
+  rawPidData: Partial<LiveData> | null;
+  rawPidHex: Partial<Record<keyof LiveData, string>>;
   isLiveStreaming: boolean;
   startLiveStream: () => void;
   stopLiveStream: () => void;
+  pollIntervalMs: 200 | 500 | 1000;
+  setPollIntervalMs: (ms: 200 | 500 | 1000) => void;
 
   // ECU system scan
   ecuScanResults: EcuScanEntry[];
@@ -487,6 +491,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [activeVehicleId, setActiveVehicleIdState] = useState<string | null>(null);
   const [liveData, setLiveData] = useState<LiveData | null>(null);
+  const [rawPidData, setRawPidData] = useState<Partial<LiveData> | null>(null);
+  const [rawPidHex, setRawPidHex] = useState<Partial<Record<keyof LiveData, string>>>({});
+  const [pollIntervalMs, setPollIntervalMs] = useState<200 | 500 | 1000>(500);
   const [isLiveStreaming, setIsLiveStreaming] = useState(false);
   const [ecuScanResults, setEcuScanResults] = useState<EcuScanEntry[]>([]);
   const [isSystemScanning, setIsSystemScanning] = useState(false);
@@ -874,7 +881,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     const elm = elm327Ref.current;
     if (!elm) return;
     try {
-      const real = await elm.readLiveData();
+      const { data: real, rawHex } = await elm.readLiveData();
       const prev = liveDataRef.current;
       const fallback = prev ?? {
         rpm: 0, speed: 0, coolantTemp: 0, throttlePosition: 0,
@@ -902,6 +909,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       };
       liveDataRef.current = merged;
       setLiveData(merged);
+      setRawPidData(real as Partial<LiveData>);
+      setRawPidHex(rawHex as Partial<Record<keyof LiveData, string>>);
     } catch {
       // If polling fails, keep previous data
     }
@@ -938,29 +947,35 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setLiveData(initial);
 
         while (pollingActiveRef.current && transportRef.current) {
+          const cycleRaw: Partial<LiveData> = {};
           for (const pid of LIVE_POLL_SEQUENCE) {
             if (!pollingActiveRef.current) break;
             try {
               const raw = await transport.sendCommand(pid, 3000);
               const val = parsePID(pid, raw);
-              if (val !== null) {
-                const field = PID_TO_FIELD[pid];
-                if (field) {
+              const field = PID_TO_FIELD[pid];
+              if (field) {
+                if (val !== null) {
+                  cycleRaw[field] = val;
                   const next: LiveData = { ...liveDataRef.current!, [field]: val };
                   liveDataRef.current = next;
                   setLiveData(next);
                 }
+                // null means NO DATA — leave field absent in cycleRaw to mark unsupported
               }
             } catch {
               // Timeout or BLE error — keep polling other PIDs
             }
           }
+          setRawPidData(cycleRaw);
+          // Honour configurable poll interval between cycles
+          await new Promise<void>((r) => setTimeout(r, pollIntervalMs));
         }
       })();
     } else if (isRealModeRef.current && elm327Ref.current) {
       // ── Native BLE / Wi-Fi ELM327 polling ──────────────────────────────────
       pollRealLiveData();
-      streamIntervalRef.current = setInterval(pollRealLiveData, 1000);
+      streamIntervalRef.current = setInterval(pollRealLiveData, pollIntervalMs);
     } else {
       // ── Simulation fallback ────────────────────────────────────────────────
       setLiveData(simulateLiveData(null));
@@ -970,7 +985,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setLiveData(next);
       }, 500);
     }
-  }, [isLiveStreaming, pollRealLiveData]);
+  }, [isLiveStreaming, pollRealLiveData, pollIntervalMs]);
 
   const stopLiveStream = useCallback(() => {
     setIsLiveStreaming(false);
@@ -1316,9 +1331,13 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         updateVehicle,
         deleteVehicle,
         liveData,
+        rawPidData,
+        rawPidHex,
         isLiveStreaming,
         startLiveStream,
         stopLiveStream,
+        pollIntervalMs,
+        setPollIntervalMs: (ms: 200 | 500 | 1000) => setPollIntervalMs(ms),
         ecuScanResults,
         isSystemScanning,
         scanAllECUs,
