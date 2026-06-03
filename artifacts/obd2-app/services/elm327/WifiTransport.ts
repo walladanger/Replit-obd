@@ -92,10 +92,22 @@ export async function connectWifiAdapter(
         resolve(new WifiTransportImpl(socket));
       }
     );
-    socket.on("error", reject);
+    socket.on("error", (err: any) => {
+      socket.destroy();
+      reject(
+        new Error(
+          `Could not reach the adapter at ${host}:${port}. Make sure you are connected to the adapter's Wi-Fi network.` +
+            (err?.message ? ` (${err.message})` : "")
+        )
+      );
+    });
     socket.on("timeout", () => {
       socket.destroy();
-      reject(new Error(`TCP connection to ${host}:${port} timed out after 8 s`));
+      reject(
+        new Error(
+          `Connection to ${host}:${port} timed out. Make sure you are connected to the adapter's Wi-Fi network.`
+        )
+      );
     });
   });
 }

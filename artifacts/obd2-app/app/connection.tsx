@@ -131,6 +131,23 @@ export default function ConnectionScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
+  const openWifiSettings = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      if (Platform.OS === "android") {
+        await Linking.sendIntent("android.settings.WIFI_SETTINGS");
+      } else if (Platform.OS === "ios") {
+        await Linking.openURL("App-prefs:WIFI");
+      } else {
+        await Linking.openSettings();
+      }
+    } catch {
+      try {
+        await Linking.openSettings();
+      } catch {}
+    }
+  };
+
   const handleConnectWifi = async () => {
     const host = wifiHost.trim() || WIFI_DEFAULT_HOST;
     const adapter = makeWifiAdapter(host, WIFI_DEFAULT_PORT);
@@ -489,6 +506,38 @@ export default function ConnectionScreen() {
             {/* Wi-Fi host entry */}
             {showWifiEntry && (
               <View style={[styles.wifiEntry, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <View style={[styles.wifiGuide, { backgroundColor: colors.primary + "10", borderColor: colors.primary + "33" }]}>
+                  <View style={styles.wifiGuideHeader}>
+                    <MaterialCommunityIcons name="wifi-cog" size={16} color={colors.primary} />
+                    <Text style={[styles.wifiGuideTitle, { color: colors.primary }]}>
+                      Connect to the adapter's Wi-Fi first
+                    </Text>
+                  </View>
+                  {[
+                    "Open your phone's Wi-Fi settings",
+                    "Join the adapter's network (e.g. \"OBDII\", \"OBDLink\", \"WiFi_OBDII\")",
+                    "Return here and tap Connect below",
+                  ].map((text, i) => (
+                    <View key={i} style={styles.wifiStep}>
+                      <View style={[styles.wifiStepNum, { backgroundColor: colors.primary + "22" }]}>
+                        <Text style={[styles.wifiStepNumText, { color: colors.primary }]}>{i + 1}</Text>
+                      </View>
+                      <Text style={[styles.wifiStepText, { color: colors.foreground }]}>{text}</Text>
+                    </View>
+                  ))}
+                  {Platform.OS !== "web" && (
+                    <TouchableOpacity
+                      onPress={openWifiSettings}
+                      activeOpacity={0.85}
+                      style={[styles.wifiSettingsBtn, { borderColor: colors.primary + "55" }]}
+                    >
+                      <Ionicons name="wifi" size={15} color={colors.primary} />
+                      <Text style={[styles.wifiSettingsBtnText, { color: colors.primary }]}>
+                        Open Wi-Fi Settings
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
                 <View style={styles.wifiLabelRow}>
                   <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Wi-Fi Adapter IP</Text>
                   {savedWifiHost && wifiHost.trim() === savedWifiHost && (
@@ -831,6 +880,24 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 8,
   },
+  wifiGuide: { padding: 12, borderRadius: 10, borderWidth: 1, gap: 8 },
+  wifiGuideHeader: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2 },
+  wifiGuideTitle: { fontFamily: "Inter_600SemiBold", fontSize: 12 },
+  wifiStep: { flexDirection: "row", alignItems: "center", gap: 9 },
+  wifiStepNum: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+  wifiStepNumText: { fontFamily: "Inter_700Bold", fontSize: 10 },
+  wifiStepText: { fontFamily: "Inter_400Regular", fontSize: 12, flex: 1, lineHeight: 17 },
+  wifiSettingsBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginTop: 4,
+  },
+  wifiSettingsBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
   wifiLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   wifiLabel: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
   lastUsedBadge: {
