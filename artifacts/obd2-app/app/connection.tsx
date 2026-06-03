@@ -29,6 +29,9 @@ import { isWebBluetoothSupported } from "@/services/webBluetooth";
 
 const WIFI_HOST_STORAGE_KEY = "wifiAdapterHost";
 
+// Most Wi-Fi ELM327 adapters ship on one of these well-known IPs.
+const WIFI_HOST_PRESETS = ["192.168.0.10", "192.168.4.1", "192.168.1.5"];
+
 export default function ConnectionScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -569,6 +572,37 @@ export default function ConnectionScreen() {
                     </View>
                   )}
                 </View>
+                <View style={styles.wifiPresetRow}>
+                  {WIFI_HOST_PRESETS.map((preset) => {
+                    const active = wifiHost.trim() === preset;
+                    return (
+                      <TouchableOpacity
+                        key={preset}
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          setWifiHost(preset);
+                        }}
+                        activeOpacity={0.8}
+                        style={[
+                          styles.wifiPresetChip,
+                          {
+                            backgroundColor: active ? colors.primary : colors.secondary,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.wifiPresetText,
+                            { color: active ? colors.primaryForeground : colors.foreground },
+                          ]}
+                        >
+                          {preset}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
                 <TextInput
                   value={wifiHost}
                   onChangeText={setWifiHost}
@@ -942,6 +976,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
   },
+  wifiPresetRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  wifiPresetChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  wifiPresetText: { fontFamily: "Inter_500Medium", fontSize: 12 },
   wifiHint: { fontFamily: "Inter_400Regular", fontSize: 11 },
   wifiConnectBtn: {
     paddingVertical: 11,
