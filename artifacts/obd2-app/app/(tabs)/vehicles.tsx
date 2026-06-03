@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useColors } from "@/hooks/useColors";
-import { useOBD, Vehicle } from "@/context/OBDContext";
+import { useOBD, Vehicle, Manufacturer } from "@/context/OBDContext";
 import { VehicleCard } from "@/components/VehicleCard";
 
 interface VehicleForm {
@@ -26,6 +26,7 @@ interface VehicleForm {
   engine: string;
   color: string;
   notes: string;
+  manufacturer: Manufacturer;
 }
 
 const EMPTY_FORM: VehicleForm = {
@@ -36,7 +37,14 @@ const EMPTY_FORM: VehicleForm = {
   engine: "",
   color: "",
   notes: "",
+  manufacturer: "VAG",
 };
+
+const MANUFACTURERS: { value: Manufacturer; label: string; sub: string; color: string }[] = [
+  { value: "VAG", label: "VAG", sub: "VW · Audi · Skoda · Seat · Porsche", color: "#3B7DD8" },
+  { value: "BMW", label: "BMW", sub: "BMW · Mini · Rolls-Royce", color: "#1C69D4" },
+  { value: "generic", label: "Generic", sub: "All other OBD-II vehicles", color: "#6B7280" },
+];
 
 export default function VehiclesScreen() {
   const colors = useColors();
@@ -63,6 +71,7 @@ export default function VehiclesScreen() {
       engine: vehicle.engine,
       color: vehicle.color,
       notes: vehicle.notes,
+      manufacturer: vehicle.manufacturer ?? "generic",
     });
     setEditingId(vehicle.id);
     setModalVisible(true);
@@ -103,22 +112,13 @@ export default function VehiclesScreen() {
     opts?: { keyboardType?: any; autoCapitalize?: any }
   ) => (
     <View style={styles.fieldWrap}>
-      <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
-        {label.toUpperCase()}
-      </Text>
+      <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>{label.toUpperCase()}</Text>
       <TextInput
-        value={form[key]}
+        value={form[key] as string}
         onChangeText={(t) => setForm((f) => ({ ...f, [key]: t }))}
         placeholder={placeholder}
         placeholderTextColor={colors.mutedForeground}
-        style={[
-          styles.input,
-          {
-            backgroundColor: colors.input,
-            borderColor: colors.border,
-            color: colors.foreground,
-          },
-        ]}
+        style={[styles.input, { backgroundColor: colors.input, borderColor: colors.border, color: colors.foreground }]}
         keyboardType={opts?.keyboardType ?? "default"}
         autoCapitalize={opts?.autoCapitalize ?? "words"}
       />
@@ -127,39 +127,19 @@ export default function VehiclesScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      {/* Header */}
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: topPad + 10,
-            paddingBottom: 12,
-            borderBottomColor: colors.border,
-            backgroundColor: colors.background,
-          },
-        ]}
-      >
+      <View style={[styles.header, { paddingTop: topPad + 10, paddingBottom: 12, borderBottomColor: colors.border }]}>
         <View>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>
-            My Garage
-          </Text>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>My Garage</Text>
           <Text style={[styles.headerSub, { color: colors.mutedForeground }]}>
             {vehicles.length} vehicle{vehicles.length !== 1 ? "s" : ""}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={openAdd}
-          style={[styles.addBtn, { backgroundColor: colors.primary }]}
-        >
+        <TouchableOpacity onPress={openAdd} style={[styles.addBtn, { backgroundColor: colors.primary }]}>
           <Ionicons name="add" size={20} color={colors.primaryForeground} />
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {vehicles.length > 0 ? (
           vehicles.map((v) => (
             <VehicleCard
@@ -168,27 +148,18 @@ export default function VehiclesScreen() {
               isActive={v.id === activeVehicleId}
               onSelect={() => setActiveVehicleId(v.id)}
               onEdit={() => openEdit(v)}
-              onDelete={() =>
-                handleDelete(v.id, `${v.year} ${v.make} ${v.model}`)
-              }
+              onDelete={() => handleDelete(v.id, `${v.year} ${v.make} ${v.model}`)}
             />
           ))
         ) : (
           <View style={styles.empty}>
             <Ionicons name="car-outline" size={52} color={colors.border} />
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-              No Vehicles
-            </Text>
+            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No Vehicles</Text>
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              Add your vehicle to track diagnostics and generate health reports
+              Add your VAG or BMW vehicle to unlock manufacturer-specific diagnostics
             </Text>
-            <TouchableOpacity
-              onPress={openAdd}
-              style={[styles.addFirstBtn, { backgroundColor: colors.primary }]}
-            >
-              <Text style={[styles.addFirstText, { color: colors.primaryForeground }]}>
-                Add Vehicle
-              </Text>
+            <TouchableOpacity onPress={openAdd} style={[styles.addFirstBtn, { backgroundColor: colors.primary }]}>
+              <Text style={[styles.addFirstText, { color: colors.primaryForeground }]}>Add Vehicle</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -196,12 +167,7 @@ export default function VehiclesScreen() {
       </ScrollView>
 
       {/* Add / Edit Modal */}
-      <Modal
-        visible={modalVisible}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setModalVisible(false)}
-      >
+      <Modal visible={modalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setModalVisible(false)}>
         <KeyboardAvoidingView
           style={[styles.modal, { backgroundColor: colors.background }]}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -218,40 +184,60 @@ export default function VehiclesScreen() {
             </TouchableOpacity>
           </View>
 
-          <ScrollView
-            style={styles.modalScroll}
-            contentContainerStyle={styles.modalContent}
-            keyboardShouldPersistTaps="handled"
-          >
+          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent} keyboardShouldPersistTaps="handled">
+            {/* Manufacturer picker */}
+            <View style={styles.fieldWrap}>
+              <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>MANUFACTURER GROUP</Text>
+              <View style={styles.mfrPicker}>
+                {MANUFACTURERS.map((m) => {
+                  const active = form.manufacturer === m.value;
+                  return (
+                    <TouchableOpacity
+                      key={m.value}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        setForm((f) => ({ ...f, manufacturer: m.value }));
+                      }}
+                      activeOpacity={0.8}
+                      style={[
+                        styles.mfrOption,
+                        {
+                          backgroundColor: active ? m.color + "22" : colors.card,
+                          borderColor: active ? m.color : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.mfrOptionLabel, { color: active ? m.color : colors.foreground }]}>
+                        {m.label}
+                      </Text>
+                      <Text style={[styles.mfrOptionSub, { color: active ? m.color + "BB" : colors.mutedForeground }]}>
+                        {m.sub}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
             <View style={styles.formRow}>
               {field("year", "e.g. 2019", "Year", { keyboardType: "numeric", autoCapitalize: "none" })}
-              {field("make", "e.g. Ford", "Make")}
+              {field("make", "e.g. Volkswagen", "Make")}
             </View>
-            {field("model", "e.g. Mustang GT", "Model")}
-            {field("engine", "e.g. 5.0L V8", "Engine (optional)")}
+            {field("model", "e.g. Golf GTI", "Model")}
+            {field("engine", "e.g. 2.0L TFSI", "Engine (optional)")}
             {field("vin", "17-character VIN", "VIN (optional)", { autoCapitalize: "characters" })}
-            {field("color", "e.g. Race Red", "Color (optional)")}
+            {field("color", "e.g. Lapiz Blue", "Color (optional)")}
 
             <View style={styles.fieldWrap}>
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
-                NOTES (OPTIONAL)
-              </Text>
+              <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>NOTES (OPTIONAL)</Text>
               <TextInput
                 value={form.notes}
                 onChangeText={(t) => setForm((f) => ({ ...f, notes: t }))}
-                placeholder="Service history, modifications..."
+                placeholder="Service history, tune stage, modifications..."
                 placeholderTextColor={colors.mutedForeground}
                 multiline
                 numberOfLines={4}
-                style={[
-                  styles.input,
-                  styles.textArea,
-                  {
-                    backgroundColor: colors.input,
-                    borderColor: colors.border,
-                    color: colors.foreground,
-                  },
-                ]}
+                style={[styles.input, styles.textArea, { backgroundColor: colors.input, borderColor: colors.border, color: colors.foreground }]}
               />
             </View>
             <View style={{ height: 40 }} />
@@ -273,34 +259,13 @@ const styles = StyleSheet.create({
   },
   headerTitle: { fontFamily: "Inter_700Bold", fontSize: 22 },
   headerSub: { fontFamily: "Inter_400Regular", fontSize: 13, marginTop: 2 },
-  addBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  addBtn: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
   scroll: { flex: 1 },
   content: { padding: 16, gap: 12 },
-  empty: {
-    alignItems: "center",
-    gap: 12,
-    paddingTop: 60,
-    paddingHorizontal: 30,
-  },
+  empty: { alignItems: "center", gap: 12, paddingTop: 60, paddingHorizontal: 30 },
   emptyTitle: { fontFamily: "Inter_700Bold", fontSize: 18 },
-  emptyText: {
-    fontFamily: "Inter_400Regular",
-    fontSize: 14,
-    textAlign: "center",
-    lineHeight: 21,
-  },
-  addFirstBtn: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 10,
-    marginTop: 8,
-  },
+  emptyText: { fontFamily: "Inter_400Regular", fontSize: 14, textAlign: "center", lineHeight: 21 },
+  addFirstBtn: { paddingHorizontal: 24, paddingVertical: 12, borderRadius: 10, marginTop: 8 },
   addFirstText: { fontFamily: "Inter_600SemiBold", fontSize: 14 },
 
   modal: { flex: 1 },
@@ -317,19 +282,20 @@ const styles = StyleSheet.create({
   saveText: { fontFamily: "Inter_600SemiBold", fontSize: 16 },
   modalScroll: { flex: 1 },
   modalContent: { padding: 18, gap: 14 },
+
+  mfrPicker: { gap: 8 },
+  mfrOption: {
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 2,
+    gap: 2,
+  },
+  mfrOptionLabel: { fontFamily: "Inter_700Bold", fontSize: 14 },
+  mfrOptionSub: { fontFamily: "Inter_400Regular", fontSize: 11 },
+
   formRow: { flexDirection: "row", gap: 12 },
   fieldWrap: { flex: 1, gap: 6 },
   fieldLabel: { fontFamily: "Inter_600SemiBold", fontSize: 10, letterSpacing: 0.8 },
-  input: {
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontFamily: "Inter_400Regular",
-    fontSize: 14,
-  },
-  textArea: {
-    height: 90,
-    textAlignVertical: "top",
-  },
+  input: { borderRadius: 10, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 12, fontFamily: "Inter_400Regular", fontSize: 14 },
+  textArea: { height: 90, textAlignVertical: "top" },
 });

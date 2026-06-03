@@ -58,9 +58,33 @@ export function VehicleCard({
           />
         </View>
         <View style={styles.info}>
-          <Text style={[styles.name, { color: colors.foreground }]}>
-            {vehicle.year} {vehicle.make} {vehicle.model}
-          </Text>
+          <View style={styles.nameRow}>
+            <Text style={[styles.name, { color: colors.foreground }]}>
+              {vehicle.year} {vehicle.make} {vehicle.model}
+            </Text>
+            {vehicle.manufacturer && vehicle.manufacturer !== "generic" && (
+              <View
+                style={[
+                  styles.mfrBadge,
+                  {
+                    backgroundColor:
+                      vehicle.manufacturer === "BMW" ? "#1C69D422" : "#3B7DD822",
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.mfrText,
+                    {
+                      color: vehicle.manufacturer === "BMW" ? "#1C69D4" : "#3B7DD8",
+                    },
+                  ]}
+                >
+                  {vehicle.manufacturer}
+                </Text>
+              </View>
+            )}
+          </View>
           {vehicle.vin ? (
             <Text style={[styles.vin, { color: colors.mutedForeground }]}>
               VIN: {vehicle.vin}
@@ -114,10 +138,13 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
   },
+  nameRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   name: {
     fontFamily: "Inter_600SemiBold",
     fontSize: 15,
   },
+  mfrBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  mfrText: { fontFamily: "Inter_700Bold", fontSize: 9, letterSpacing: 0.5 },
   vin: {
     fontFamily: "Inter_400Regular",
     fontSize: 11,

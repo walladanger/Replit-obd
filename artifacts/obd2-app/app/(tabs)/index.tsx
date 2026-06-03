@@ -1,7 +1,6 @@
-import React, { useEffect } from "react";
+import React from "react";
 import {
   Platform,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,13 +8,89 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MaterialCommunityIcons, Ionicons } from "@expo/vector-icons";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { useColors } from "@/hooks/useColors";
-import { useOBD } from "@/context/OBDContext";
+import { useOBD, LiveData, Manufacturer } from "@/context/OBDContext";
 import { GaugeWidget } from "@/components/GaugeWidget";
 import { ConnectionBadge } from "@/components/ConnectionBadge";
+
+interface PidDef {
+  label: string;
+  key: keyof LiveData;
+  unit: string;
+  min: number;
+  max: number;
+  warning?: number;
+  critical?: number;
+  dec?: number;
+  size?: "small" | "large";
+}
+
+function getPidDefs(manufacturer: Manufacturer): { left: PidDef[]; right: PidDef[]; bottom: [PidDef, PidDef] } {
+  if (manufacturer === "VAG") {
+    return {
+      left: [
+        { label: "Fahrzeuggeschw.", key: "speed", unit: "km/h", min: 0, max: 250, warning: 200 },
+        { label: "Motorlast", key: "engineLoad", unit: "%", min: 0, max: 100, warning: 80, critical: 95 },
+        { label: "KF Trim B1", key: "fuelTrimShortTerm", unit: "%", min: -25, max: 25, warning: 15, critical: 20, dec: 1 },
+        { label: "Zündwinkel", key: "timingAdvance", unit: "°", min: -15, max: 45, dec: 1 },
+      ],
+      right: [
+        { label: "Kühlmitteltemp.", key: "coolantTemp", unit: "°C", min: 0, max: 120, warning: 100, critical: 110 },
+        { label: "Drosselklappe", key: "throttlePosition", unit: "%", min: 0, max: 100 },
+        { label: "Bordspannung", key: "batteryVoltage", unit: "V", min: 10, max: 16, warning: 14.5, dec: 1 },
+        { label: "Lambda B1 S1", key: "oxygenSensor", unit: "V", min: 0, max: 1, dec: 2 },
+      ],
+      bottom: [
+        { label: "Saugrohrdruck", key: "intakeManifoldPressure", unit: "kPa", min: 0, max: 255 },
+        { label: "Luftmassenstrom", key: "airflowRate", unit: "g/s", min: 0, max: 50, dec: 1 },
+      ],
+    };
+  }
+
+  if (manufacturer === "BMW") {
+    return {
+      left: [
+        { label: "Vehicle Speed", key: "speed", unit: "km/h", min: 0, max: 280, warning: 220 },
+        { label: "Engine Load", key: "engineLoad", unit: "%", min: 0, max: 100, warning: 80, critical: 95 },
+        { label: "LT Fuel Trim B1", key: "fuelTrimLongTerm", unit: "%", min: -25, max: 25, warning: 15, critical: 20, dec: 1 },
+        { label: "VANOS / Timing", key: "timingAdvance", unit: "°", min: -15, max: 45, dec: 1 },
+      ],
+      right: [
+        { label: "Coolant Temp", key: "coolantTemp", unit: "°C", min: 0, max: 120, warning: 100, critical: 118 },
+        { label: "Throttle Position", key: "throttlePosition", unit: "%", min: 0, max: 100 },
+        { label: "Battery Voltage", key: "batteryVoltage", unit: "V", min: 10, max: 16, warning: 14.5, dec: 1 },
+        { label: "Lambda B1 S1", key: "oxygenSensor", unit: "λ", min: 0.7, max: 1.3, dec: 3 },
+      ],
+      bottom: [
+        { label: "Boost Pressure", key: "boostPressure", unit: "bar", min: 0.7, max: 2.2, warning: 1.9, critical: 2.1, dec: 2 },
+        { label: "Air Flow (MAF)", key: "airflowRate", unit: "g/s", min: 0, max: 50, dec: 1 },
+      ],
+    };
+  }
+
+  // Generic
+  return {
+    left: [
+      { label: "Speed", key: "speed", unit: "km/h", min: 0, max: 200, warning: 150 },
+      { label: "Engine Load", key: "engineLoad", unit: "%", min: 0, max: 100, warning: 80, critical: 95 },
+      { label: "Short Fuel Trim", key: "fuelTrimShortTerm", unit: "%", min: -25, max: 25, warning: 15, critical: 20, dec: 1 },
+      { label: "Timing Advance", key: "timingAdvance", unit: "°", min: -15, max: 40, dec: 1 },
+    ],
+    right: [
+      { label: "Coolant Temp", key: "coolantTemp", unit: "°C", min: 0, max: 120, warning: 100, critical: 110 },
+      { label: "Throttle", key: "throttlePosition", unit: "%", min: 0, max: 100 },
+      { label: "Battery", key: "batteryVoltage", unit: "V", min: 10, max: 16, warning: 14.5, dec: 1 },
+      { label: "O2 Sensor", key: "oxygenSensor", unit: "V", min: 0, max: 1, dec: 2 },
+    ],
+    bottom: [
+      { label: "Manifold Pressure", key: "intakeManifoldPressure", unit: "kPa", min: 0, max: 255 },
+      { label: "Air Flow Rate", key: "airflowRate", unit: "g/s", min: 0, max: 50, dec: 1 },
+    ],
+  };
+}
 
 export default function DashboardScreen() {
   const colors = useColors();
@@ -23,6 +98,9 @@ export default function DashboardScreen() {
   const { connectionStatus, liveData, isLiveStreaming, startLiveStream, stopLiveStream, vehicles, activeVehicleId } = useOBD();
 
   const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
+  const manufacturer = activeVehicle?.manufacturer ?? "generic";
+  const pids = getPidDefs(manufacturer);
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   const handleToggleStream = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -31,204 +109,152 @@ export default function DashboardScreen() {
     else router.push("/connection");
   };
 
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
+  const mfrBadge =
+    manufacturer === "VAG" ? { label: "VAG", color: "#3B7DD8" }
+    : manufacturer === "BMW" ? { label: "BMW", color: "#1C69D4" }
+    : null;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       {/* Header */}
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: topPad + 10,
-            paddingBottom: 12,
-            borderBottomColor: colors.border,
-            backgroundColor: colors.background,
-          },
-        ]}
-      >
+      <View style={[styles.header, { paddingTop: topPad + 10, paddingBottom: 12, borderBottomColor: colors.border }]}>
         <View>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>
-            {activeVehicle
-              ? `${activeVehicle.year} ${activeVehicle.make}`
-              : "Dashboard"}
-          </Text>
+          <View style={styles.titleRow}>
+            <Text style={[styles.headerTitle, { color: colors.foreground }]}>
+              {activeVehicle ? `${activeVehicle.year} ${activeVehicle.make}` : "Dashboard"}
+            </Text>
+            {mfrBadge && (
+              <View style={[styles.mfrBadge, { backgroundColor: mfrBadge.color + "22" }]}>
+                <Text style={[styles.mfrBadgeText, { color: mfrBadge.color }]}>{mfrBadge.label}</Text>
+              </View>
+            )}
+          </View>
           {activeVehicle && (
             <Text style={[styles.headerSub, { color: colors.mutedForeground }]}>
-              {activeVehicle.model}
-              {activeVehicle.engine ? ` · ${activeVehicle.engine}` : ""}
+              {activeVehicle.model}{activeVehicle.engine ? ` · ${activeVehicle.engine}` : ""}
             </Text>
           )}
         </View>
         <ConnectionBadge />
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Live stream toggle */}
         <TouchableOpacity
           onPress={handleToggleStream}
           activeOpacity={0.85}
-          style={[
-            styles.streamBtn,
-            {
-              backgroundColor: isLiveStreaming
-                ? colors.primary
-                : colors.secondary,
-            },
-          ]}
+          style={[styles.streamBtn, { backgroundColor: isLiveStreaming ? colors.primary : colors.secondary }]}
         >
           <MaterialCommunityIcons
             name={isLiveStreaming ? "pause-circle" : "play-circle"}
             size={22}
             color={isLiveStreaming ? colors.primaryForeground : colors.primary}
           />
-          <Text
-            style={[
-              styles.streamBtnText,
-              {
-                color: isLiveStreaming
-                  ? colors.primaryForeground
-                  : colors.foreground,
-              },
-            ]}
-          >
+          <Text style={[styles.streamBtnText, { color: isLiveStreaming ? colors.primaryForeground : colors.foreground }]}>
             {isLiveStreaming
               ? "Live — Tap to Pause"
               : connectionStatus === "connected"
               ? "Start Live Data"
               : "Connect Adapter to Start"}
           </Text>
-          {isLiveStreaming && (
-            <View style={[styles.liveDot, { backgroundColor: colors.primaryForeground }]} />
-          )}
+          {isLiveStreaming && <View style={[styles.liveDot, { backgroundColor: colors.primaryForeground }]} />}
         </TouchableOpacity>
 
         {liveData ? (
           <>
-            {/* Big RPM gauge */}
+            {/* Hero RPM gauge */}
             <GaugeWidget
               label="Engine RPM"
               value={liveData.rpm}
               unit="RPM"
               min={0}
-              max={7000}
-              warningThreshold={5000}
-              criticalThreshold={6500}
+              max={manufacturer === "BMW" ? 7500 : 7000}
+              warningThreshold={manufacturer === "BMW" ? 6000 : 5500}
+              criticalThreshold={manufacturer === "BMW" ? 7000 : 6500}
               size="large"
             />
 
             <View style={styles.grid}>
               <View style={styles.col}>
-                <GaugeWidget
-                  label="Speed"
-                  value={liveData.speed}
-                  unit="km/h"
-                  min={0}
-                  max={200}
-                  warningThreshold={150}
-                />
-                <GaugeWidget
-                  label="Engine Load"
-                  value={liveData.engineLoad}
-                  unit="%"
-                  min={0}
-                  max={100}
-                  warningThreshold={80}
-                  criticalThreshold={95}
-                />
-                <GaugeWidget
-                  label="Short Fuel Trim"
-                  value={liveData.fuelTrimShortTerm}
-                  unit="%"
-                  min={-25}
-                  max={25}
-                  warningThreshold={15}
-                  criticalThreshold={20}
-                  decimalPlaces={1}
-                />
-                <GaugeWidget
-                  label="Timing Advance"
-                  value={liveData.timingAdvance}
-                  unit="°"
-                  min={-15}
-                  max={40}
-                  decimalPlaces={1}
-                />
+                {pids.left.map((p) => (
+                  <GaugeWidget
+                    key={p.key}
+                    label={p.label}
+                    value={(liveData[p.key] as number) ?? 0}
+                    unit={p.unit}
+                    min={p.min}
+                    max={p.max}
+                    warningThreshold={p.warning}
+                    criticalThreshold={p.critical}
+                    decimalPlaces={p.dec ?? 0}
+                  />
+                ))}
               </View>
               <View style={styles.col}>
-                <GaugeWidget
-                  label="Coolant Temp"
-                  value={liveData.coolantTemp}
-                  unit="°C"
-                  min={0}
-                  max={120}
-                  warningThreshold={100}
-                  criticalThreshold={110}
-                />
-                <GaugeWidget
-                  label="Throttle"
-                  value={liveData.throttlePosition}
-                  unit="%"
-                  min={0}
-                  max={100}
-                />
-                <GaugeWidget
-                  label="Battery"
-                  value={liveData.batteryVoltage}
-                  unit="V"
-                  min={10}
-                  max={16}
-                  warningThreshold={14.5}
-                  decimalPlaces={1}
-                />
-                <GaugeWidget
-                  label="O2 Sensor"
-                  value={liveData.oxygenSensor}
-                  unit="V"
-                  min={0}
-                  max={1}
-                  decimalPlaces={2}
-                />
+                {pids.right.map((p) => (
+                  <GaugeWidget
+                    key={p.key}
+                    label={p.label}
+                    value={(liveData[p.key] as number) ?? 0}
+                    unit={p.unit}
+                    min={p.min}
+                    max={p.max}
+                    warningThreshold={p.warning}
+                    criticalThreshold={p.critical}
+                    decimalPlaces={p.dec ?? 0}
+                  />
+                ))}
               </View>
             </View>
 
-            {/* MAP & MAF */}
             <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <GaugeWidget
-                  label="Manifold Pressure"
-                  value={liveData.intakeManifoldPressure}
-                  unit="kPa"
-                  min={0}
-                  max={255}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <GaugeWidget
-                  label="Air Flow Rate"
-                  value={liveData.airflowRate}
-                  unit="g/s"
-                  min={0}
-                  max={50}
-                  decimalPlaces={1}
-                />
-              </View>
+              {pids.bottom.map((p) => (
+                <View key={p.key} style={{ flex: 1 }}>
+                  <GaugeWidget
+                    label={p.label}
+                    value={(liveData[p.key] as number) ?? 0}
+                    unit={p.unit}
+                    min={p.min}
+                    max={p.max}
+                    warningThreshold={p.warning}
+                    criticalThreshold={p.critical}
+                    decimalPlaces={p.dec ?? 0}
+                  />
+                </View>
+              ))}
             </View>
+
+            {/* Extra VAG/BMW-specific gauges */}
+            {(manufacturer === "VAG" || manufacturer === "BMW") && liveData.intakeAirTemp !== undefined && (
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <GaugeWidget
+                    label={manufacturer === "VAG" ? "Ansauglufttemp." : "Intake Air Temp"}
+                    value={liveData.intakeAirTemp}
+                    unit="°C"
+                    min={-20}
+                    max={80}
+                    warningThreshold={60}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <GaugeWidget
+                    label={manufacturer === "VAG" ? "Öltemperatur" : "Engine Oil Temp"}
+                    value={liveData.oilTemp ?? 95}
+                    unit="°C"
+                    min={50}
+                    max={160}
+                    warningThreshold={140}
+                    criticalThreshold={155}
+                  />
+                </View>
+              </View>
+            )}
           </>
         ) : (
           <View style={styles.empty}>
-            <MaterialCommunityIcons
-              name="car-connected"
-              size={52}
-              color={colors.border}
-            />
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-              No Live Data
-            </Text>
+            <MaterialCommunityIcons name="car-connected" size={52} color={colors.border} />
+            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No Live Data</Text>
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
               {connectionStatus === "connected"
                 ? "Tap Start Live Data to begin streaming sensor values"
@@ -238,9 +264,7 @@ export default function DashboardScreen() {
               onPress={() => router.push("/connection")}
               style={[styles.connectBtn, { backgroundColor: colors.primary }]}
             >
-              <Text style={[styles.connectBtnText, { color: colors.primaryForeground }]}>
-                Connect Adapter
-              </Text>
+              <Text style={[styles.connectBtnText, { color: colors.primaryForeground }]}>Connect Adapter</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -260,15 +284,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     borderBottomWidth: 1,
   },
-  headerTitle: {
-    fontFamily: "Inter_700Bold",
-    fontSize: 22,
-  },
-  headerSub: {
-    fontFamily: "Inter_400Regular",
-    fontSize: 13,
-    marginTop: 2,
-  },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerTitle: { fontFamily: "Inter_700Bold", fontSize: 22 },
+  mfrBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5 },
+  mfrBadgeText: { fontFamily: "Inter_700Bold", fontSize: 10, letterSpacing: 0.5 },
+  headerSub: { fontFamily: "Inter_400Regular", fontSize: 13, marginTop: 2 },
   scroll: { flex: 1 },
   content: { padding: 16, gap: 10 },
   streamBtn: {
@@ -280,47 +300,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 2,
   },
-  streamBtnText: {
-    fontFamily: "Inter_600SemiBold",
-    fontSize: 14,
-    flex: 1,
-  },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  grid: {
-    flexDirection: "row",
-    gap: 10,
-  },
+  streamBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 14, flex: 1 },
+  liveDot: { width: 7, height: 7, borderRadius: 4 },
+  grid: { flexDirection: "row", gap: 10 },
   col: { flex: 1, gap: 10 },
   row: { flexDirection: "row", gap: 10 },
-  empty: {
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 12,
-    paddingTop: 60,
-    paddingHorizontal: 30,
-  },
-  emptyTitle: {
-    fontFamily: "Inter_700Bold",
-    fontSize: 18,
-  },
-  emptyText: {
-    fontFamily: "Inter_400Regular",
-    fontSize: 14,
-    textAlign: "center",
-    lineHeight: 21,
-  },
-  connectBtn: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 10,
-    marginTop: 8,
-  },
-  connectBtnText: {
-    fontFamily: "Inter_600SemiBold",
-    fontSize: 14,
-  },
+  empty: { alignItems: "center", justifyContent: "center", gap: 12, paddingTop: 60, paddingHorizontal: 30 },
+  emptyTitle: { fontFamily: "Inter_700Bold", fontSize: 18 },
+  emptyText: { fontFamily: "Inter_400Regular", fontSize: 14, textAlign: "center", lineHeight: 21 },
+  connectBtn: { paddingHorizontal: 24, paddingVertical: 12, borderRadius: 10, marginTop: 8 },
+  connectBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 14 },
 });
