@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -20,16 +21,9 @@ import Animated, {
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { useColors } from "@/hooks/useColors";
-import { useOBD } from "@/context/OBDContext";
+import { useOBD, DiscoveredAdapter } from "@/context/OBDContext";
+import { makeWifiAdapter } from "@/services/elm327";
 import { isWebBluetoothSupported } from "@/services/webBluetooth";
-
-// ─── Simulated adapters (shown as fallback / demo) ────────────────────────────
-const MOCK_ADAPTERS = [
-  { id: "1", name: "OBDLink MX+", type: "bluetooth", signal: 4 },
-  { id: "2", name: "BAFX BT OBD2", type: "bluetooth", signal: 3 },
-  { id: "3", name: "Veepeak OBDCheck BLE", type: "bluetooth", signal: 5 },
-  { id: "4", name: "ELM327 Wi-Fi", type: "wifi", signal: 4 },
-];
 
 export default function ConnectionScreen() {
   const colors = useColors();
@@ -43,13 +37,21 @@ export default function ConnectionScreen() {
     connect,
     connectBluetooth,
     disconnect,
+    connectionMode,
+    discoveredAdapters,
+    isAdapterScanning,
+    scanForAdapters,
+    bleAvailable,
     vehicles,
     activeVehicleId,
   } = useOBD();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   const [btError, setBtError] = useState<string | null>(null);
-  const [showSimList, setShowSimList] = useState(false);
+  const [scanned, setScanned] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [wifiHost, setWifiHost] = useState("192.168.0.10");
+  const [showWifiEntry, setShowWifiEntry] = useState(false);
 
   const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
   const manufacturer = activeVehicle?.manufacturer ?? "generic";
@@ -67,6 +69,40 @@ export default function ConnectionScreen() {
       : manufacturer === "BMW"
       ? "#1C69D4"
       : colors.mutedForeground;
+
+  const handleScan = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setScanned(false);
+    setConnectError(null);
+    await scanForAdapters();
+    setScanned(true);
+  };
+
+  const handleConnect = async (adapter: DiscoveredAdapter) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setConnectError(null);
+    try {
+      await connect(adapter);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err: any) {
+      setConnectError(err?.message ?? "Connection failed");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+  };
+
+  const handleConnectSimulated = async (name: string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setConnectError(null);
+    await connect(name);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  const handleConnectWifi = async () => {
+    const host = wifiHost.trim() || "192.168.0.10";
+    const adapter = makeWifiAdapter(host, 35000);
+    setShowWifiEntry(false);
+    await handleConnect(adapter);
+  };
 
   const statusColor =
     connectionStatus === "connected"
@@ -90,24 +126,27 @@ export default function ConnectionScreen() {
     }
   };
 
-  // ─── Simulation connect ─────────────────────────────────────────────────────
-  const handleSimConnect = async (name: string) => {
-    setBtError(null);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setShowSimList(false);
-    await connect(name);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  };
-
   const handleDisconnect = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     disconnect();
+    setScanned(false);
+    setConnectError(null);
     setBtError(null);
-    setShowSimList(false);
   };
 
   const isConnecting = connectionStatus === "connecting";
   const isConnected = connectionStatus === "connected";
+
+  const signalStrength = (rssi?: number): number => {
+    if (rssi === undefined) return 3;
+    if (rssi > -55) return 5;
+    if (rssi > -65) return 4;
+    if (rssi > -75) return 3;
+    if (rssi > -85) return 2;
+    return 1;
+  };
+
+  const noBleOnPlatform = Platform.OS === "web" || !bleAvailable;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -199,6 +238,14 @@ export default function ConnectionScreen() {
                 ? "Tap Connect to pair your BLE OBD adapter"
                 : "Use Chrome for real BLE · or run a simulation below"}
             </Text>
+            {connectionStatus === "connected" && (
+              <View style={[styles.modeBadge, { backgroundColor: connectionMode === "real" ? colors.success + "22" : colors.warning + "22" }]}>
+                <View style={[styles.modeDot, { backgroundColor: connectionMode === "real" ? colors.success : colors.warning }]} />
+                <Text style={[styles.modeText, { color: connectionMode === "real" ? colors.success : colors.warning }]}>
+                  {connectionMode === "real" ? "Live adapter" : "Simulated"}
+                </Text>
+              </View>
+            )}
           </View>
           {isConnected && (
             <TouchableOpacity
@@ -226,138 +273,168 @@ export default function ConnectionScreen() {
           </View>
         )}
 
-        {/* BT error */}
+        {/* BT error (Web Bluetooth) */}
         {btError && (
-          <View
-            style={[
-              styles.errorCard,
-              { backgroundColor: colors.destructive + "18", borderColor: colors.destructive + "44" },
-            ]}
-          >
+          <View style={[styles.errorCard, { backgroundColor: colors.destructive + "18", borderColor: colors.destructive + "44" }]}>
             <Ionicons name="alert-circle-outline" size={18} color={colors.destructive} />
             <Text style={[styles.errorText, { color: colors.destructive }]}>{btError}</Text>
           </View>
         )}
 
-        {/* ── Primary action: real BLE (only when not connected) ── */}
-        {!isConnected && !isConnecting && (
-          <>
-            {isWebBluetoothSupported ? (
-              <TouchableOpacity
-                onPress={handleBluetooth}
-                activeOpacity={0.85}
-                style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
-              >
-                <MaterialCommunityIcons
-                  name="bluetooth-connect"
-                  size={20}
-                  color={colors.primaryForeground}
-                />
-                <Text style={[styles.primaryBtnText, { color: colors.primaryForeground }]}>
-                  Connect BLE OBD Adapter
-                </Text>
-              </TouchableOpacity>
-            ) : (
-              <View
-                style={[
-                  styles.browserNote,
-                  { backgroundColor: colors.card, borderColor: colors.border },
-                ]}
-              >
-                <Ionicons name="information-circle-outline" size={20} color={colors.warning} />
-                <Text style={[styles.browserNoteText, { color: colors.mutedForeground }]}>
-                  Real Bluetooth requires{" "}
-                  <Text style={{ color: colors.foreground, fontFamily: "Inter_600SemiBold" }}>
-                    Chrome on Android or desktop
-                  </Text>
-                  . Open this app in Chrome to connect your BLE OBD2 adapter.
-                </Text>
+        {/* Web Bluetooth direct connect (Chrome on Android/desktop) */}
+        {!isConnected && !isConnecting && isWebBluetoothSupported && (
+          <TouchableOpacity
+            onPress={handleBluetooth}
+            activeOpacity={0.85}
+            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+          >
+            <MaterialCommunityIcons name="bluetooth-connect" size={20} color={colors.primaryForeground} />
+            <Text style={[styles.primaryBtnText, { color: colors.primaryForeground }]}>
+              Connect BLE OBD Adapter (Web)
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Error banner */}
+        {connectError && (
+          <View style={[styles.errorCard, { backgroundColor: colors.destructive + "18", borderColor: colors.destructive + "44" }]}>
+            <Ionicons name="alert-circle" size={16} color={colors.destructive} />
+            <Text style={[styles.errorText, { color: colors.destructive }]}>{connectError}</Text>
+          </View>
+        )}
+
+        {/* Supported protocols */}
+        {connectionStatus !== "connecting" && (
+          <View style={[styles.infoRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {[
+              ["CAN", "ISO 15765-4"],
+              ["KWP", "ISO 14230-4"],
+              ["UDS", "ISO 14229"],
+            ].map(([short, proto]) => (
+              <View key={proto} style={styles.protoItem}>
+                <Text style={[styles.protoShort, { color: colors.primary }]}>{short}</Text>
+                <Text style={[styles.protoName, { color: colors.mutedForeground }]}>{proto}</Text>
               </View>
+            ))}
+          </View>
+        )}
+
+        {/* Scan button */}
+        {connectionStatus !== "connected" && connectionStatus !== "connecting" && (
+          <TouchableOpacity
+            onPress={handleScan}
+            disabled={isAdapterScanning}
+            activeOpacity={0.85}
+            style={[styles.scanBtn, { backgroundColor: isAdapterScanning ? colors.secondary : colors.primary }]}
+          >
+            {isAdapterScanning ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <MaterialCommunityIcons name="bluetooth-connect" size={20} color={colors.primaryForeground} />
             )}
+            <Text style={[styles.scanBtnText, { color: isAdapterScanning ? colors.foreground : colors.primaryForeground }]}>
+              {isAdapterScanning ? "Scanning for Adapters..." : "Scan for Adapters"}
+            </Text>
+          </TouchableOpacity>
+        )}
 
-            {/* Supported protocols row */}
-            <View
-              style={[styles.infoRow, { backgroundColor: colors.card, borderColor: colors.border }]}
-            >
-              {[
-                ["CAN", "ISO 15765-4"],
-                ["KWP", "ISO 14230-4"],
-                ["UDS", "ISO 14229"],
-              ].map(([short, proto]) => (
-                <View key={proto} style={styles.protoItem}>
-                  <Text style={[styles.protoShort, { color: colors.primary }]}>{short}</Text>
-                  <Text style={[styles.protoName, { color: colors.mutedForeground }]}>{proto}</Text>
-                </View>
-              ))}
-            </View>
+        {/* BLE not available notice */}
+        {noBleOnPlatform && connectionStatus !== "connected" && connectionStatus !== "connecting" && (
+          <View style={[styles.noticeCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Ionicons name="information-circle-outline" size={16} color={colors.mutedForeground} />
+            <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+              {Platform.OS === "web"
+                ? "Bluetooth is not available in the web preview. Use a physical device with the Expo app to scan real adapters."
+                : "Bluetooth unavailable. Build the app with EAS Build (custom dev client) to enable BLE adapter scanning."}
+            </Text>
+          </View>
+        )}
 
-            {/* Simulation fallback */}
-            <TouchableOpacity
-              onPress={() => setShowSimList((v) => !v)}
-              activeOpacity={0.75}
-              style={[styles.simBtn, { borderColor: colors.border }]}
-            >
-              <MaterialCommunityIcons
-                name="play-circle-outline"
-                size={18}
-                color={colors.mutedForeground}
-              />
-              <Text style={[styles.simBtnText, { color: colors.mutedForeground }]}>
-                {showSimList ? "Hide" : "Run Simulation Instead"}
-              </Text>
-              <Ionicons
-                name={showSimList ? "chevron-up" : "chevron-down"}
-                size={16}
-                color={colors.mutedForeground}
-              />
-            </TouchableOpacity>
-
-            {showSimList && (
-              <View style={styles.adapterList}>
-                {MOCK_ADAPTERS.map((adapter) => (
-                  <TouchableOpacity
-                    key={adapter.id}
-                    onPress={() => handleSimConnect(adapter.name)}
-                    activeOpacity={0.8}
-                    style={[
-                      styles.adapterRow,
-                      { backgroundColor: colors.card, borderColor: colors.border },
-                    ]}
-                  >
-                    <View style={[styles.adapterIcon, { backgroundColor: colors.secondary }]}>
-                      <MaterialCommunityIcons
-                        name={adapter.type === "wifi" ? "wifi" : "bluetooth"}
-                        size={20}
-                        color={colors.primary}
-                      />
-                    </View>
-                    <View style={styles.adapterInfo}>
-                      <Text style={[styles.adapterName, { color: colors.foreground }]}>
-                        {adapter.name}
-                      </Text>
-                      <Text style={[styles.adapterType, { color: colors.mutedForeground }]}>
-                        {adapter.type === "wifi" ? "Wi-Fi" : "Bluetooth"} · OBD-II · Simulated
-                      </Text>
-                    </View>
+        {/* Adapter list */}
+        {scanned && connectionStatus !== "connected" && connectionStatus !== "connecting" && (
+          <>
+            <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>
+              {discoveredAdapters.filter((a) => a.type === "ble").length > 0
+                ? "NEARBY ADAPTERS"
+                : "NO BLUETOOTH ADAPTERS FOUND"}
+            </Text>
+            <View style={styles.adapterList}>
+              {discoveredAdapters.map((adapter) => (
+                <TouchableOpacity
+                  key={adapter.id}
+                  onPress={() => adapter.type === "wifi" ? setShowWifiEntry(true) : handleConnect(adapter)}
+                  activeOpacity={0.8}
+                  style={[styles.adapterRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+                >
+                  <View style={[styles.adapterIcon, { backgroundColor: colors.secondary }]}>
+                    <MaterialCommunityIcons
+                      name={adapter.type === "wifi" ? "wifi" : "bluetooth"}
+                      size={20}
+                      color={colors.primary}
+                    />
+                  </View>
+                  <View style={styles.adapterInfo}>
+                    <Text style={[styles.adapterName, { color: colors.foreground }]}>{adapter.name}</Text>
+                    <Text style={[styles.adapterType, { color: colors.mutedForeground }]}>
+                      {adapter.type === "wifi" ? "Wi-Fi TCP" : "Bluetooth LE"} · OBD-II ELM327
+                      {adapter.rssi !== undefined ? ` · ${adapter.rssi} dBm` : ""}
+                    </Text>
+                  </View>
+                  {adapter.type === "ble" && (
                     <View style={styles.signalBars}>
                       {[1, 2, 3, 4, 5].map((i) => (
                         <View
                           key={i}
-                          style={[
-                            styles.bar,
-                            {
-                              height: 4 + i * 3,
-                              backgroundColor: i <= adapter.signal ? colors.success : colors.border,
-                            },
-                          ]}
+                          style={[styles.bar, { height: 4 + i * 3, backgroundColor: i <= signalStrength(adapter.rssi) ? colors.success : colors.border }]}
                         />
                       ))}
                     </View>
-                    <MaterialCommunityIcons name="chevron-right" size={18} color={colors.mutedForeground} />
-                  </TouchableOpacity>
-                ))}
+                  )}
+                  <MaterialCommunityIcons name="chevron-right" size={18} color={colors.mutedForeground} />
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Wi-Fi host entry */}
+            {showWifiEntry && (
+              <View style={[styles.wifiEntry, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Wi-Fi Adapter IP</Text>
+                <TextInput
+                  value={wifiHost}
+                  onChangeText={setWifiHost}
+                  keyboardType="decimal-pad"
+                  placeholder="192.168.0.10"
+                  placeholderTextColor={colors.mutedForeground}
+                  style={[styles.wifiInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.secondary }]}
+                />
+                <Text style={[styles.wifiHint, { color: colors.mutedForeground }]}>Port 35000 · Connect to your adapter's Wi-Fi first</Text>
+                <TouchableOpacity
+                  onPress={handleConnectWifi}
+                  style={[styles.wifiConnectBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={[styles.wifiConnectText, { color: colors.primaryForeground }]}>Connect via Wi-Fi</Text>
+                </TouchableOpacity>
               </View>
             )}
+
+            {/* Simulate option as fallback */}
+            <View style={[styles.simulateSection, { borderTopColor: colors.border }]}>
+              <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>DEVELOPMENT</Text>
+              <TouchableOpacity
+                onPress={() => handleConnectSimulated("Simulated ELM327")}
+                activeOpacity={0.8}
+                style={[styles.adapterRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+              >
+                <View style={[styles.adapterIcon, { backgroundColor: colors.secondary }]}>
+                  <MaterialCommunityIcons name="cpu-64-bit" size={20} color={colors.mutedForeground} />
+                </View>
+                <View style={styles.adapterInfo}>
+                  <Text style={[styles.adapterName, { color: colors.foreground }]}>Simulated ELM327</Text>
+                  <Text style={[styles.adapterType, { color: colors.mutedForeground }]}>Demo mode — generated data</Text>
+                </View>
+                <MaterialCommunityIcons name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            </View>
           </>
         )}
 
@@ -372,13 +449,23 @@ export default function ConnectionScreen() {
             1. Plug your OBD2 adapter into the vehicle's DLC port (under the dash, driver's
             side){"\n\n"}
             2. Turn ignition to ON (engine optional){"\n\n"}
-            3. Make sure your BLE OBD adapter is powered on and discoverable{"\n\n"}
-            4. Open this app in{" "}
-            <Text style={{ color: colors.foreground }}>Chrome on Android or desktop</Text>, then tap{" "}
-            <Text style={{ color: colors.foreground }}>Connect BLE OBD Adapter{"\n\n"}</Text>
+            3. For Bluetooth — pair the adapter in device Settings first{"\n"}
+               For Wi-Fi — join the adapter's hotspot network{"\n\n"}
+            4. Tap Scan — the app discovers nearby ELM327 adapters automatically{"\n\n"}
+            5. Tap the adapter to connect and run the protocol handshake{"\n\n"}
+            On{" "}
+            <Text style={{ color: colors.foreground }}>Chrome (Android or desktop)</Text> you can also tap{" "}
+            <Text style={{ color: colors.foreground }}>Connect BLE OBD Adapter (Web){"\n\n"}</Text>
             Compatible: Veepeak OBDCheck BLE, OBDLink MX+, KONNWEI KW902, BAFX 34t5, and most
             ELM327 BLE clones
           </Text>
+          {noBleOnPlatform && (
+            <View style={[styles.devClientNote, { backgroundColor: colors.warning + "18", borderColor: colors.warning + "44" }]}>
+              <Text style={[styles.devClientNoteText, { color: colors.warning }]}>
+                BLE requires a custom Expo dev client built with EAS Build. The simulator and web preview use simulated data.
+              </Text>
+            </View>
+          )}
         </View>
       </ScrollView>
     </View>
@@ -445,6 +532,7 @@ function ProtocolStepRow({
                 : step.status === "error"
                 ? colors.destructive
                 : colors.warning,
+            fontFamily: "Inter_400Regular",
           },
         ]}
       >
@@ -498,12 +586,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  statusInfo: { flex: 1 },
+  statusInfo: { flex: 1, gap: 4 },
   statusNameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   statusLabel: { fontFamily: "Inter_600SemiBold", fontSize: 15 },
   realBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4 },
   realBadgeText: { fontFamily: "Inter_700Bold", fontSize: 9, letterSpacing: 0.8 },
-  statusSub: { fontFamily: "Inter_400Regular", fontSize: 12, marginTop: 3 },
+  statusSub: { fontFamily: "Inter_400Regular", fontSize: 12 },
+  modeBadge: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, alignSelf: "flex-start" },
+  modeDot: { width: 6, height: 6, borderRadius: 3 },
+  modeText: { fontFamily: "Inter_600SemiBold", fontSize: 10 },
   disconnectBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1 },
   disconnectText: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
 
@@ -534,6 +625,18 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 15 },
 
+  scanBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    paddingVertical: 15,
+    borderRadius: 13,
+  },
+  scanBtnText: { fontFamily: "Inter_600SemiBold", fontSize: 15 },
+
+  sectionTitle: { fontFamily: "Inter_600SemiBold", fontSize: 10, letterSpacing: 0.8 },
+
   browserNote: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -543,6 +646,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   browserNoteText: { fontFamily: "Inter_400Regular", fontSize: 13, flex: 1, lineHeight: 19 },
+
+  noticeCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  noticeText: { fontFamily: "Inter_400Regular", fontSize: 12, flex: 1, lineHeight: 17 },
 
   infoRow: {
     flexDirection: "row",
@@ -582,7 +695,34 @@ const styles = StyleSheet.create({
   signalBars: { flexDirection: "row", alignItems: "flex-end", gap: 2 },
   bar: { width: 4, borderRadius: 2 },
 
+  wifiEntry: {
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 8,
+  },
+  wifiLabel: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
+  wifiInput: {
+    fontFamily: "Inter_400Regular",
+    fontSize: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  wifiHint: { fontFamily: "Inter_400Regular", fontSize: 11 },
+  wifiConnectBtn: {
+    paddingVertical: 11,
+    borderRadius: 9,
+    alignItems: "center",
+  },
+  wifiConnectText: { fontFamily: "Inter_600SemiBold", fontSize: 13 },
+
+  simulateSection: { paddingTop: 14, borderTopWidth: 1, gap: 10 },
+
   helpCard: { padding: 16, borderRadius: 12, borderWidth: 1, gap: 10 },
   helpTitle: { fontFamily: "Inter_600SemiBold", fontSize: 14 },
   helpText: { fontFamily: "Inter_400Regular", fontSize: 13, lineHeight: 20 },
+  devClientNote: { padding: 10, borderRadius: 8, borderWidth: 1, marginTop: 4 },
+  devClientNoteText: { fontFamily: "Inter_400Regular", fontSize: 11, lineHeight: 16 },
 });

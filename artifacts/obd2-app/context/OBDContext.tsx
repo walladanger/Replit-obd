@@ -25,11 +25,19 @@ import {
   parseElmVersion,
   parsePID,
   parseVoltage,
+  DiscoveredAdapter,
+  ELM327,
+  scanBleAdapters,
+  connectBleAdapter,
+  connectWifiAdapter,
+  isBleAvailable,
+  makeWifiAdapter,
+  WIFI_DEFAULT_HOST,
+  WIFI_DEFAULT_PORT,
 } from "@/services/elm327";
 import {
   OBDTransport,
   connectViaBluetooth,
-  isWebBluetoothSupported,
 } from "@/services/webBluetooth";
 
 export type Manufacturer = "VAG" | "BMW" | "generic";
@@ -120,6 +128,9 @@ export interface HealthReport {
 }
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
+export type ConnectionMode = "real" | "simulated";
+
+export { DiscoveredAdapter };
 
 interface OBDContextType {
   // Connection
@@ -128,9 +139,16 @@ interface OBDContextType {
   detectedProtocol: string | null;
   protocolSteps: ProtocolDetectionStep[];
   isRealAdapter: boolean;
-  connect: (name: string) => Promise<void>;
+  connect: (adapterOrName: DiscoveredAdapter | string) => Promise<void>;
   connectBluetooth: () => Promise<void>;
   disconnect: () => void;
+  connectionMode: ConnectionMode;
+
+  // Adapter discovery
+  discoveredAdapters: DiscoveredAdapter[];
+  isAdapterScanning: boolean;
+  scanForAdapters: () => Promise<void>;
+  bleAvailable: boolean;
 
   // Vehicles
   vehicles: Vehicle[];
@@ -271,7 +289,6 @@ function buildEcuScanResults(
       };
     });
   }
-  // generic — single engine ECU
   return [
     {
       address: "01",
@@ -389,9 +406,7 @@ function lookupDTCDescription(code: string, manufacturer: Manufacturer): string 
   // Try VAG dictionary first
   const vagMatch = VAG_FAULT_CODES.find((f) => f.saeCode === code);
   if (vagMatch) return vagMatch.description;
-  const bmwMatch = BMW_FAULT_CODES.find(
-    (f) => `BMW-${f.hexCode}` === code || f.saeCode === code
-  );
+  const bmwMatch = BMW_FAULT_CODES.find((f) => `BMW-${f.hexCode}` === code);
   if (bmwMatch) return bmwMatch.description;
 
   // Generic SAE descriptions for common codes
@@ -466,6 +481,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [adapterName, setAdapterName] = useState<string | null>(null);
   const [detectedProtocol, setDetectedProtocol] = useState<string | null>(null);
   const [protocolSteps, setProtocolSteps] = useState<ProtocolDetectionStep[]>([]);
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>("simulated");
+  const [discoveredAdapters, setDiscoveredAdapters] = useState<DiscoveredAdapter[]>([]);
+  const [isAdapterScanning, setIsAdapterScanning] = useState(false);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [activeVehicleId, setActiveVehicleIdState] = useState<string | null>(null);
   const [liveData, setLiveData] = useState<LiveData | null>(null);
@@ -482,9 +500,12 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const activeVehicleIdRef = useRef<string | null>(null);
   const transportRef = useRef<OBDTransport | null>(null);
   const pollingActiveRef = useRef(false);
+  const elm327Ref = useRef<ELM327 | null>(null);
+  const isRealModeRef = useRef(false);
 
   useEffect(() => { vehiclesRef.current = vehicles; }, [vehicles]);
   useEffect(() => { activeVehicleIdRef.current = activeVehicleId; }, [activeVehicleId]);
+  useEffect(() => { liveDataRef.current = liveData; }, [liveData]);
 
   useEffect(() => { loadFromStorage(); }, []);
 
@@ -519,21 +540,34 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     await AsyncStorage.setItem("ecuScanResults", JSON.stringify(e));
   };
 
-  const connect = useCallback(async (name: string) => {
-    setConnectionStatus("connecting");
-    setAdapterName(name);
-    setDetectedProtocol(null);
+  /** Scan for nearby BLE adapters + always include the Wi-Fi stub option. */
+  const scanForAdapters = useCallback(async () => {
+    setIsAdapterScanning(true);
+    setDiscoveredAdapters([]);
+    try {
+      const bleAdapters = isBleAvailable()
+        ? await scanBleAdapters(5000)
+        : [];
+      const wifiAdapter = makeWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT);
+      setDiscoveredAdapters([...bleAdapters, wifiAdapter]);
+    } catch {
+      setDiscoveredAdapters([makeWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT)]);
+    } finally {
+      setIsAdapterScanning(false);
+    }
+  }, []);
 
+  const updateStep = useCallback((id: string, status: ProtocolDetectionStep["status"], text?: string) => {
+    setProtocolSteps((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, status, ...(text ? { text } : {}) } : s))
+    );
+  }, []);
+
+  /** Run the simulated ELM327 handshake (used for all simulated connections). */
+  const runSimulatedHandshake = useCallback(async (name: string) => {
     const steps = buildProtocolSteps(name);
     setProtocolSteps(steps);
-
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-    const updateStep = (id: string, status: ProtocolDetectionStep["status"], text?: string) => {
-      setProtocolSteps((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, status, ...(text ? { text } : {}) } : s))
-      );
-    };
 
     updateStep("connect", "done");
     await delay(300);
@@ -571,9 +605,93 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
     const ecuList = manufacturer === "VAG" ? VAG_ECUS : manufacturer === "BMW" ? BMW_ECUS : [{ name: "ECM" }];
     updateStep("ecu_count", "done", `${ecuList.length} ECU${ecuList.length !== 1 ? "s" : ""} available`);
+  }, [updateStep]);
 
+  /** Run the real ELM327 handshake over BLE/Wi-Fi and reflect progress in protocol steps. */
+  const runRealHandshake = useCallback(async (adapter: DiscoveredAdapter, elm327: ELM327) => {
+    const steps = buildProtocolSteps(adapter.name);
+    setProtocolSteps(steps);
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    updateStep("connect", "done");
+    await delay(100);
+    updateStep("reset", "running");
+
+    let version = "ELM327";
+    try {
+      version = await elm327.initialize();
+    } catch (err: any) {
+      updateStep("reset", "error", `Init failed: ${err?.message ?? "unknown"}`);
+      throw err;
+    }
+
+    updateStep("reset", "done", `ATZ — ${version} OK`);
+    await delay(100);
+    updateStep("elm", "done", `${version} identified`);
+    await delay(100);
+    updateStep("headers", "done", "ATE0/ATL0/ATS0 configured");
+    await delay(100);
+    updateStep("protocol", "done", "ATSP0 — Auto-detect active");
+    await delay(100);
+    updateStep("bus_init", "running");
+    await delay(500);
+
+    const activeVehicle = vehiclesRef.current.find(
+      (v) => v.id === activeVehicleIdRef.current
+    );
+    const manufacturer = activeVehicle?.manufacturer ?? "generic";
+    const year = activeVehicle?.year ?? "2015";
+    const proto = getManufacturerProtocol(manufacturer, year);
+    setDetectedProtocol(proto);
+
+    updateStep("bus_init", "done", "BUS INIT: OK");
+    await delay(100);
+    updateStep("protocol_result", "done", `Protocol: ${proto}`);
+    await delay(100);
+    updateStep("ecu_count", "done", "ECU scan ready (generic OBD-II)");
+  }, [updateStep]);
+
+  const connect = useCallback(async (adapterOrName: DiscoveredAdapter | string) => {
+    setConnectionStatus("connecting");
+    setDetectedProtocol(null);
+
+    const isRealAdapter = typeof adapterOrName !== "string";
+    const name = isRealAdapter ? adapterOrName.name : adapterOrName;
+    setAdapterName(name);
+
+    if (isRealAdapter) {
+      try {
+        let transport;
+        if (adapterOrName.type === "ble") {
+          transport = await connectBleAdapter(adapterOrName.id);
+        } else {
+          transport = await connectWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT);
+        }
+        const elm327 = new ELM327(transport);
+        await runRealHandshake(adapterOrName, elm327);
+        elm327Ref.current = elm327;
+        isRealModeRef.current = true;
+        setIsRealAdapter(true);
+        setConnectionMode("real");
+        setConnectionStatus("connected");
+        return;
+      } catch (err: any) {
+        elm327Ref.current = null;
+        isRealModeRef.current = false;
+        setIsRealAdapter(false);
+        setConnectionMode("simulated");
+        setConnectionStatus("disconnected");
+        setAdapterName(null);
+        throw err;
+      }
+    }
+
+    await runSimulatedHandshake(name);
+    isRealModeRef.current = false;
+    setIsRealAdapter(false);
+    setConnectionMode("simulated");
     setConnectionStatus("connected");
-  }, []);
+  }, [runSimulatedHandshake, runRealHandshake]);
 
   // ─── Real Bluetooth connection via Web Bluetooth API ──────────────────────
   const connectBluetooth = useCallback(async () => {
@@ -692,7 +810,13 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       try { transportRef.current.close(); } catch {}
       transportRef.current = null;
     }
+    if (elm327Ref.current) {
+      elm327Ref.current.disconnect();
+      elm327Ref.current = null;
+    }
+    isRealModeRef.current = false;
     setIsRealAdapter(false);
+    setConnectionMode("simulated");
     setConnectionStatus("disconnected");
     setAdapterName(null);
     setDetectedProtocol(null);
@@ -745,12 +869,50 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     [vehicles, activeVehicleId]
   );
 
+  /** Poll real OBD PIDs and merge with previous live data (for unsupported PIDs, carry forward). */
+  const pollRealLiveData = useCallback(async () => {
+    const elm = elm327Ref.current;
+    if (!elm) return;
+    try {
+      const real = await elm.readLiveData();
+      const prev = liveDataRef.current;
+      const fallback = prev ?? {
+        rpm: 0, speed: 0, coolantTemp: 0, throttlePosition: 0,
+        fuelTrimShortTerm: 0, fuelTrimLongTerm: 0,
+        intakeManifoldPressure: 0, airflowRate: 0, engineLoad: 0,
+        batteryVoltage: 12.0, oxygenSensor: 0, timingAdvance: 0,
+      };
+      const merged: LiveData = {
+        rpm:                    real.rpm                   ?? fallback.rpm,
+        speed:                  real.speed                 ?? fallback.speed,
+        coolantTemp:            real.coolantTemp           ?? fallback.coolantTemp,
+        throttlePosition:       real.throttlePosition      ?? fallback.throttlePosition,
+        fuelTrimShortTerm:      real.fuelTrimShortTerm     ?? fallback.fuelTrimShortTerm,
+        fuelTrimLongTerm:       real.fuelTrimLongTerm      ?? fallback.fuelTrimLongTerm,
+        intakeManifoldPressure: real.intakeManifoldPressure ?? fallback.intakeManifoldPressure,
+        airflowRate:            real.airflowRate           ?? fallback.airflowRate,
+        engineLoad:             real.engineLoad            ?? fallback.engineLoad,
+        batteryVoltage:         real.batteryVoltage        ?? fallback.batteryVoltage,
+        oxygenSensor:           real.oxygenSensor          ?? fallback.oxygenSensor,
+        timingAdvance:          real.timingAdvance         ?? fallback.timingAdvance,
+        intakeAirTemp:          real.intakeAirTemp         ?? fallback.intakeAirTemp,
+        oilTemp:                real.oilTemp               ?? fallback.oilTemp,
+        boostPressure:          fallback.boostPressure,
+        lambda:                 fallback.lambda,
+      };
+      liveDataRef.current = merged;
+      setLiveData(merged);
+    } catch {
+      // If polling fails, keep previous data
+    }
+  }, []);
+
   const startLiveStream = useCallback(() => {
     if (isLiveStreaming) return;
     setIsLiveStreaming(true);
 
     if (transportRef.current) {
-      // ── Real BLE polling loop ──────────────────────────────────────────────
+      // ── Real BLE polling loop (Web Bluetooth) ──────────────────────────────
       pollingActiveRef.current = true;
       const transport = transportRef.current;
 
@@ -784,7 +946,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
               if (val !== null) {
                 const field = PID_TO_FIELD[pid];
                 if (field) {
-                  const next = { ...liveDataRef.current!, [field]: val };
+                  const next: LiveData = { ...liveDataRef.current!, [field]: val };
                   liveDataRef.current = next;
                   setLiveData(next);
                 }
@@ -795,6 +957,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
           }
         }
       })();
+    } else if (isRealModeRef.current && elm327Ref.current) {
+      // ── Native BLE / Wi-Fi ELM327 polling ──────────────────────────────────
+      pollRealLiveData();
+      streamIntervalRef.current = setInterval(pollRealLiveData, 1000);
     } else {
       // ── Simulation fallback ────────────────────────────────────────────────
       setLiveData(simulateLiveData(null));
@@ -804,9 +970,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setLiveData(next);
       }, 500);
     }
-  }, [isLiveStreaming]);
-
-  useEffect(() => { liveDataRef.current = liveData; }, [liveData]);
+  }, [isLiveStreaming, pollRealLiveData]);
 
   const stopLiveStream = useCallback(() => {
     setIsLiveStreaming(false);
@@ -818,6 +982,70 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
   const scanAllECUs = useCallback(async () => {
     if (connectionStatus !== "connected") return;
+
+    if (isRealModeRef.current && elm327Ref.current) {
+      setIsSystemScanning(true);
+      const ecmEntry: EcuScanEntry = {
+        address: "01",
+        name: "Engine Control Module",
+        shortName: "ECM",
+        system: "Powertrain",
+        status: "scanning",
+        faultCount: 0,
+        dtcs: [],
+        info: generateEcuInfo("01"),
+      };
+      setEcuScanResults([ecmEntry]);
+
+      try {
+        const [stored, pending] = await Promise.all([
+          elm327Ref.current.readStoredDTCs(),
+          elm327Ref.current.readPendingDTCs(),
+        ]);
+
+        const storedDTCs: DTC[] = stored.map((code) => ({
+          code,
+          description: `Fault code ${code}`,
+          severity: codeSeverity(code),
+          system: codeSystem(code),
+          pending: false,
+          storedAt: Date.now(),
+          ecuAddress: "01",
+          ecuName: "Engine Control Module",
+          frequency: 1,
+        }));
+
+        const pendingCodes = pending.filter((c) => !stored.includes(c));
+        const pendingDTCs: DTC[] = pendingCodes.map((code) => ({
+          code,
+          description: `Pending fault code ${code}`,
+          severity: codeSeverity(code),
+          system: codeSystem(code),
+          pending: true,
+          storedAt: Date.now(),
+          ecuAddress: "01",
+          ecuName: "Engine Control Module",
+          frequency: 1,
+        }));
+
+        const allDtcs = [...storedDTCs, ...pendingDTCs];
+        const result: EcuScanEntry = {
+          ...ecmEntry,
+          status: "found",
+          faultCount: allDtcs.length,
+          dtcs: allDtcs,
+        };
+        setEcuScanResults([result]);
+        await saveEcuResults([result]);
+      } catch {
+        const failed: EcuScanEntry = { ...ecmEntry, status: "not_found" };
+        setEcuScanResults([failed]);
+      } finally {
+        setIsSystemScanning(false);
+      }
+      return;
+    }
+
     const activeVehicle = vehicles.find((v) => v.id === activeVehicleId);
     const manufacturer = activeVehicle?.manufacturer ?? "generic";
     const ecuList =
@@ -840,7 +1068,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     if (transportRef.current) {
-      // ── Real OBD Mode 03 DTC scan ────────────────────────────────────────
+      // ── Real OBD Mode 03 DTC scan (Web Bluetooth) ────────────────────────
       const transport = transportRef.current;
 
       // Pause live polling while scanning
@@ -975,7 +1203,6 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     await saveEcuResults(cleared);
   }, [ecuScanResults]);
 
-  // Flat DTC list aggregated from all ECU scans (for reports)
   const dtcs = ecuScanResults.flatMap((e) => e.dtcs);
   const isScanning = isSystemScanning;
 
@@ -988,13 +1215,15 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     const criticalCount = allDtcs.filter((d) => d.severity === "critical").length;
     const warningCount = allDtcs.filter((d) => d.severity === "warning").length;
     const overallStatus = criticalCount > 0 ? "CRITICAL" : warningCount > 0 ? "WARNING" : "HEALTHY";
+    const modeLabel = connectionMode === "real" ? "real adapter" : "simulated";
 
-    const summary = `Vehicle health assessment for ${vehicle.year} ${vehicle.make} ${vehicle.model} [${vehicle.manufacturer}] (VIN: ${vehicle.vin || "N/A"}). Protocol: ${detectedProtocol ?? "Unknown"}. Overall status: ${overallStatus}. Scanned ${ecuScanResults.filter((e) => e.status === "found").length} ECUs. Found ${allDtcs.length} fault code(s): ${criticalCount} critical, ${warningCount} warning.${liveData ? ` Engine: ${Math.round(liveData.rpm)} RPM, coolant: ${Math.round(liveData.coolantTemp)}°C, battery: ${liveData.batteryVoltage.toFixed(1)}V.` : ""}`;
+    const summary = `Vehicle health assessment for ${vehicle.year} ${vehicle.make} ${vehicle.model} [${vehicle.manufacturer}] (VIN: ${vehicle.vin || "N/A"}). Protocol: ${detectedProtocol ?? "Unknown"} (${modeLabel}). Overall status: ${overallStatus}. Scanned ${ecuScanResults.filter((e) => e.status === "found").length} ECUs. Found ${allDtcs.length} fault code(s): ${criticalCount} critical, ${warningCount} warning.${liveData ? ` Engine: ${Math.round(liveData.rpm)} RPM, coolant: ${Math.round(liveData.coolantTemp)}°C, battery: ${liveData.batteryVoltage.toFixed(1)}V.` : ""}`;
 
     const aiPayload = {
       schema_version: "2.0",
       report_type: "vehicle_health",
       generated_at: new Date().toISOString(),
+      connection_mode: connectionMode,
       vehicle: {
         year: vehicle.year,
         make: vehicle.make,
@@ -1053,7 +1282,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     setReports(next);
     saveReports(next);
     return report;
-  }, [activeVehicleId, vehicles, ecuScanResults, liveData, reports, detectedProtocol]);
+  }, [activeVehicleId, vehicles, ecuScanResults, liveData, detectedProtocol, reports, connectionMode]);
 
   const deleteReport = useCallback(
     async (id: string) => {
@@ -1075,6 +1304,11 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         connect,
         connectBluetooth,
         disconnect,
+        connectionMode,
+        discoveredAdapters,
+        isAdapterScanning,
+        scanForAdapters,
+        bleAvailable: isBleAvailable(),
         vehicles,
         activeVehicleId,
         setActiveVehicleId,

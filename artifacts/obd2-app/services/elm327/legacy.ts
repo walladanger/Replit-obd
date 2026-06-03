@@ -1,3 +1,7 @@
+// Low-level ELM327 AT command constants and string parsers.
+// Used by the Web Bluetooth transport path (services/webBluetooth.ts via OBDContext),
+// which works with raw command/response strings rather than the ELM327 class.
+
 // ELM327 AT command constants
 export const AT = {
   RESET: "ATZ",

@@ -14,10 +14,24 @@
       "backgroundColor": "#0D0F14"
     },
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "OBD2 Diagnostics uses Bluetooth to connect to ELM327 OBD2 adapters plugged into your vehicle.",
+        "NSBluetoothPeripheralUsageDescription": "OBD2 Diagnostics uses Bluetooth to connect to ELM327 OBD2 adapters plugged into your vehicle.",
+        "NSLocationWhenInUseUsageDescription": "Location access is required by iOS to scan for nearby Bluetooth devices.",
+        "NSLocationAlwaysUsageDescription": "Location access is required by iOS to scan for nearby Bluetooth devices."
+      }
     },
     "android": {
-      "backgroundColor": "#0D0F14"
+      "backgroundColor": "#0D0F14",
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION"
+      ]
     },
     "web": {
       "favicon": "./assets/images/icon.png"
@@ -30,7 +44,15 @@
         }
       ],
       "expo-font",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "modes": ["central"],
+          "bluetoothAlwaysPermission": "OBD2 Diagnostics uses Bluetooth to connect to ELM327 OBD2 adapters plugged into your vehicle."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
