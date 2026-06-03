@@ -6,14 +6,14 @@
  *   Host : 192.168.0.10  (some adapters use 192.168.4.1)
  *   Port : 35000          (some use 23)
  *
- * To use this transport you must install react-native-tcp-socket:
- *   pnpm --filter @workspace/obd2-app add react-native-tcp-socket
+ * This transport uses react-native-tcp-socket, which requires a custom Expo
+ * dev client (EAS Build). The Expo Go app and web preview do not support
+ * native TCP sockets.
  *
- * That package requires a custom Expo dev client (EAS Build). Once installed,
- * uncomment the implementation below and remove the stub.
- *
- * For now this module exports helpers used by OBDContext to display Wi-Fi
- * adapters and prompt manual IP entry.
+ * Setup:
+ *   1. Build the app with EAS Build (custom dev client)
+ *   2. Connect your phone to the adapter's Wi-Fi hotspot
+ *   3. Tap the Wi-Fi adapter row in the connection screen
  */
 
 import type { ITransport, DiscoveredAdapter } from "./types";
@@ -29,62 +29,73 @@ export function makeWifiAdapter(host: string, port: number): DiscoveredAdapter {
   };
 }
 
-/**
- * Stub — always rejects with a descriptive error.
- * Replace with the react-native-tcp-socket implementation once that package
- * is installed and the app is built with a custom dev client.
- */
-export async function connectWifiAdapter(
-  _host: string,
-  _port: number
-): Promise<ITransport> {
-  throw new Error(
-    "Wi-Fi TCP transport requires react-native-tcp-socket and a custom Expo dev client. " +
-    "Install the package and rebuild with EAS Build to enable Wi-Fi adapters."
-  );
+class WifiTransportImpl implements ITransport {
+  private socket: import("react-native-tcp-socket").TcpSocket;
+  private dataCallback: ((chunk: string) => void) | null = null;
+
+  constructor(socket: import("react-native-tcp-socket").TcpSocket) {
+    this.socket = socket;
+    this.socket.on("data", (data: Buffer) => {
+      const str = data.toString("ascii");
+      this.dataCallback?.(str);
+    });
+  }
+
+  async send(data: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.socket.write(data, "ascii", (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+
+  onData(callback: (chunk: string) => void): void {
+    this.dataCallback = callback;
+  }
+
+  disconnect(): void {
+    this.dataCallback = null;
+    this.socket.destroy();
+  }
 }
 
-/*
- * ─── react-native-tcp-socket implementation (uncomment when package is installed) ───
- *
- * import TcpSocket from 'react-native-tcp-socket';
- *
- * class WifiTransportImpl implements ITransport {
- *   private socket: any;
- *   private dataCallback: ((chunk: string) => void) | null = null;
- *
- *   constructor(socket: any) {
- *     this.socket = socket;
- *     this.socket.on('data', (data: Buffer | string) => {
- *       const str = typeof data === 'string' ? data : data.toString('ascii');
- *       this.dataCallback?.(str);
- *     });
- *   }
- *
- *   async send(data: string): Promise<void> {
- *     return new Promise((resolve, reject) => {
- *       this.socket.write(data, 'ascii', (err: any) => {
- *         if (err) reject(err); else resolve();
- *       });
- *     });
- *   }
- *
- *   onData(callback: (chunk: string) => void): void {
- *     this.dataCallback = callback;
- *   }
- *
- *   disconnect(): void {
- *     this.dataCallback = null;
- *     this.socket.destroy();
- *   }
- * }
- *
- * export async function connectWifiAdapter(host: string, port: number): Promise<ITransport> {
- *   return new Promise((resolve, reject) => {
- *     const socket = TcpSocket.createConnection({ host, port, timeout: 8000 }, () => {
- *       resolve(new WifiTransportImpl(socket));
- *     });
- *     socket.on('error', reject);
- *   });
- * }
- */
+export async function connectWifiAdapter(
+  host: string,
+  port: number
+): Promise<ITransport> {
+  let createConnection: (
+    options: import("react-native-tcp-socket").TcpSocketOptions,
+    callback?: () => void
+  ) => import("react-native-tcp-socket").TcpSocket;
+
+  try {
+    const mod = require("react-native-tcp-socket");
+    // Support both CommonJS (mod.createConnection) and ESM-interop (mod.default.createConnection)
+    createConnection = mod.createConnection ?? mod.default?.createConnection;
+    if (typeof createConnection !== "function") {
+      throw new Error("createConnection not found on react-native-tcp-socket module");
+    }
+  } catch (err: any) {
+    throw new Error(
+      "Wi-Fi TCP transport requires react-native-tcp-socket and a custom Expo dev client. " +
+        "Build the app with EAS Build to enable Wi-Fi adapters." +
+        (err?.message ? ` (${err.message})` : "")
+    );
+  }
+
+  return new Promise<ITransport>((resolve, reject) => {
+    const socket = createConnection(
+      { host, port, timeout: 8000 },
+      () => {
+        socket.setTimeout(0);
+        resolve(new WifiTransportImpl(socket));
+      }
+    );
+    socket.on("error", reject);
+    socket.on("timeout", () => {
+      socket.destroy();
+      reject(new Error(`TCP connection to ${host}:${port} timed out after 8 s`));
+    });
+  });
+}

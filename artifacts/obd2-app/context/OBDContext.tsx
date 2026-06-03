@@ -693,7 +693,12 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         if (adapterOrName.type === "ble") {
           transport = await connectBleAdapter(adapterOrName.id);
         } else {
-          transport = await connectWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT);
+          // id format: "wifi:<host>:<port>"
+          const idParts = adapterOrName.id.split(":");
+          const wifiHost = idParts[1]?.trim() || WIFI_DEFAULT_HOST;
+          const parsedPort = parseInt(idParts[2] ?? "", 10);
+          const wifiPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : WIFI_DEFAULT_PORT;
+          transport = await connectWifiAdapter(wifiHost, wifiPort);
         }
         const elm327 = new ELM327(transport);
         await runRealHandshake(adapterOrName, elm327);
