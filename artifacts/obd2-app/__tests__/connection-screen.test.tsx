@@ -223,3 +223,97 @@ describe("ConnectionScreen — Wi-Fi presets & 'Last used' badge", () => {
     expect(screen.getByText("Last used")).toBeTruthy();
   }, 30000);
 });
+
+describe("ConnectionScreen — Connect via Wi-Fi", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("connects with a Wi-Fi adapter from the entered IP and persists it as last used", async () => {
+    const obd = buildOBDValue();
+    mockedUseOBD.mockReturnValue(obd);
+
+    const screen = render(<ConnectionScreen />);
+    await openWifiEntry(screen, obd);
+
+    // Pick an IP different from the default so we prove the adapter is built
+    // from the entered host, not a hard-coded constant.
+    const input = screen.getByPlaceholderText("192.168.0.10");
+    fireEvent.changeText(input, "192.168.4.1");
+    await waitFor(() => expect(input.props.value).toBe("192.168.4.1"));
+
+    fireEvent.press(screen.getByText("Connect via Wi-Fi"));
+
+    // connect is called with the Wi-Fi adapter built from the entered IP.
+    await waitFor(() =>
+      expect(obd.connect).toHaveBeenCalledWith(
+        makeWifiAdapter("192.168.4.1", WIFI_DEFAULT_PORT),
+      ),
+    );
+
+    // The host is persisted so it returns as "Last used" next time.
+    await waitFor(() =>
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+        "wifiAdapterHost",
+        "192.168.4.1",
+      ),
+    );
+  }, 30000);
+
+  it("falls back to the default host and persists it when the IP field is blank", async () => {
+    const obd = buildOBDValue();
+    mockedUseOBD.mockReturnValue(obd);
+
+    const screen = render(<ConnectionScreen />);
+    await openWifiEntry(screen, obd);
+
+    const input = screen.getByPlaceholderText("192.168.0.10");
+    fireEvent.changeText(input, "   ");
+
+    fireEvent.press(screen.getByText("Connect via Wi-Fi"));
+
+    await waitFor(() =>
+      expect(obd.connect).toHaveBeenCalledWith(
+        makeWifiAdapter(WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT),
+      ),
+    );
+    await waitFor(() =>
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+        "wifiAdapterHost",
+        WIFI_DEFAULT_HOST,
+      ),
+    );
+  }, 30000);
+});
+
+describe("ConnectionScreen — disconnect", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("shows Disconnect when connected and calls disconnect when tapped", () => {
+    const obd = buildOBDValue({
+      connectionStatus: "connected",
+      adapterName: "OBD2 Wi-Fi (192.168.0.10)",
+    });
+    mockedUseOBD.mockReturnValue(obd);
+
+    const screen = render(<ConnectionScreen />);
+
+    const disconnectBtn = screen.getByText("Disconnect");
+    expect(disconnectBtn).toBeTruthy();
+
+    fireEvent.press(disconnectBtn);
+
+    expect(obd.disconnect).toHaveBeenCalledTimes(1);
+  }, 30000);
+
+  it("does not show Disconnect when not connected", () => {
+    const obd = buildOBDValue();
+    mockedUseOBD.mockReturnValue(obd);
+
+    const screen = render(<ConnectionScreen />);
+
+    expect(screen.queryByText("Disconnect")).toBeNull();
+  }, 30000);
+});
