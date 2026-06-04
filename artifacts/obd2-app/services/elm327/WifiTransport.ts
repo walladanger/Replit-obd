@@ -60,6 +60,106 @@ class WifiTransportImpl implements ITransport {
   }
 }
 
+/**
+ * Lazily resolve `createConnection` from react-native-tcp-socket, supporting both
+ * CommonJS and ESM-interop module shapes. Returns null when the native module is
+ * unavailable (web preview / Expo Go), so probing can fall back gracefully.
+ */
+function resolveCreateConnection():
+  | ((
+      options: import("react-native-tcp-socket").TcpSocketOptions,
+      callback?: () => void
+    ) => import("react-native-tcp-socket").TcpSocket)
+  | null {
+  try {
+    const mod = require("react-native-tcp-socket");
+    const fn = mod.createConnection ?? mod.default?.createConnection;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lightweight reachability probe: attempt a short TCP connect to `host:port` and
+ * resolve `true` if it opens, `false` on error/timeout/unavailable native module.
+ * Never throws and always tears down the socket. Honours an optional AbortSignal
+ * so an in-flight probe can be cancelled (e.g. the panel closes).
+ */
+export function probeWifiHost(
+  host: string,
+  port: number,
+  timeoutMs = 1200,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const createConnection = resolveCreateConnection();
+  if (!createConnection) return Promise.resolve(false);
+
+  return new Promise<boolean>((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    let socket: import("react-native-tcp-socket").TcpSocket | undefined;
+    const onAbort = () => finish(false);
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener?.("abort", onAbort);
+      try {
+        socket?.destroy();
+      } catch {}
+      resolve(ok);
+    };
+    signal?.addEventListener?.("abort", onAbort);
+    try {
+      socket = createConnection({ host, port, timeout: timeoutMs }, () => finish(true));
+      socket.on("error", () => finish(false));
+      socket.on("timeout", () => finish(false));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+export interface ProbeWifiCandidatesOptions {
+  port?: number;
+  /** Per-host connect timeout. Default 1200ms. */
+  perHostTimeoutMs?: number;
+  /** Overall budget across all candidates. Default 6000ms. */
+  overallTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Probe candidate adapter IPs in order and return the first that responds, or
+ * null if none do within the overall budget (or probing is cancelled / TCP is
+ * unavailable). Probes sequentially so a fast early hit short-circuits the rest.
+ */
+export async function probeWifiCandidates(
+  candidates: readonly string[],
+  options: ProbeWifiCandidatesOptions = {}
+): Promise<string | null> {
+  const port = options.port ?? WIFI_DEFAULT_PORT;
+  const perHostTimeoutMs = options.perHostTimeoutMs ?? 1200;
+  const overallTimeoutMs = options.overallTimeoutMs ?? 6000;
+  const signal = options.signal;
+  const deadline = Date.now() + overallTimeoutMs;
+
+  if (resolveCreateConnection() === null) return null;
+
+  for (const host of candidates) {
+    if (signal?.aborted) return null;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const timeout = Math.min(perHostTimeoutMs, remaining);
+    const ok = await probeWifiHost(host, port, timeout, signal);
+    if (ok) return host;
+  }
+  return null;
+}
+
 export async function connectWifiAdapter(
   host: string,
   port: number

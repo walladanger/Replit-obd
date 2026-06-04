@@ -1,4 +1,9 @@
-import { subnetOf, suggestWifiHosts } from "@/services/elm327";
+import {
+  subnetOf,
+  suggestWifiHosts,
+  wifiProbeCandidates,
+  WIFI_PROBE_HOST_OCTETS,
+} from "@/services/elm327";
 
 const PRESETS = ["192.168.0.10", "192.168.4.1", "192.168.1.5"];
 
@@ -59,5 +64,37 @@ describe("suggestWifiHosts", () => {
     expect(r.suggestedGateway).toBe("10.0.0.1");
     // Order is preserved when nothing matches.
     expect(r.presets).toEqual(PRESETS);
+  });
+});
+
+describe("wifiProbeCandidates", () => {
+  it("returns no candidates when the subnet cannot be derived", () => {
+    expect(wifiProbeCandidates(null, PRESETS)).toEqual([]);
+    expect(wifiProbeCandidates("169.254.1.1", PRESETS)).toEqual([]);
+    expect(wifiProbeCandidates("not-an-ip", PRESETS)).toEqual([]);
+  });
+
+  it("puts the matched preset first, then the gateway, then common octets", () => {
+    const c = wifiProbeCandidates("192.168.4.20", PRESETS);
+    // Matched preset for 192.168.4 is 192.168.4.1, which is also the gateway.
+    expect(c[0]).toBe("192.168.4.1");
+    // Common octets follow, de-duplicated against the gateway already present.
+    for (const octet of WIFI_PROBE_HOST_OCTETS) {
+      if (octet === 1) continue;
+      expect(c).toContain(`192.168.4.${octet}`);
+    }
+  });
+
+  it("includes the gateway even when no preset matches the subnet", () => {
+    const c = wifiProbeCandidates("10.0.0.5", PRESETS);
+    expect(c[0]).toBe("10.0.0.1");
+    expect(c).toContain("10.0.0.10");
+    expect(c).toContain("10.0.0.254");
+  });
+
+  it("never probes the device's own address and never duplicates", () => {
+    const c = wifiProbeCandidates("192.168.4.10", PRESETS);
+    expect(c).not.toContain("192.168.4.10"); // device's own IP
+    expect(new Set(c).size).toBe(c.length); // no duplicates
   });
 });

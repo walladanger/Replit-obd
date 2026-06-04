@@ -30,6 +30,8 @@ import {
   WIFI_DEFAULT_HOST,
   WIFI_DEFAULT_PORT,
   suggestWifiHosts,
+  wifiProbeCandidates,
+  probeWifiCandidates,
 } from "@/services/elm327";
 import { isWebBluetoothSupported } from "@/services/webBluetooth";
 
@@ -72,6 +74,8 @@ export default function ConnectionScreen() {
   const [showWifiEntry, setShowWifiEntry] = useState(false);
   const [demoStarting, setDemoStarting] = useState(false);
   const [deviceIp, setDeviceIp] = useState<string | null>(null);
+  const [wifiProbing, setWifiProbing] = useState(false);
+  const [autoFoundHost, setAutoFoundHost] = useState<string | null>(null);
 
   useEffect(() => {
     AsyncStorage.getItem(WIFI_HOST_STORAGE_KEY).then((stored) => {
@@ -114,6 +118,46 @@ export default function ConnectionScreen() {
     const best = wifiSuggestion.matchedPreset ?? wifiSuggestion.suggestedGateway;
     if (best) setWifiHost(best);
   }, [wifiSuggestion, savedWifiHost, wifiHost]);
+
+  // Actively confirm which candidate IP is the real adapter by attempting short
+  // TCP connects, so the user doesn't have to pick. Runs only on native (TCP is
+  // unavailable on web preview) and when there's no remembered host. The first
+  // IP that responds is auto-selected; if nothing answers we silently fall back
+  // to the static-preset chooser. Cancelled when the panel closes.
+  useEffect(() => {
+    if (!showWifiEntry) return;
+    if (Platform.OS === "web") return;
+    if (savedWifiHost) return;
+    const candidates = wifiProbeCandidates(deviceIp, WIFI_HOST_PRESETS);
+    if (candidates.length === 0) return;
+
+    const controller = new AbortController();
+    setAutoFoundHost(null);
+    setWifiProbing(true);
+    (async () => {
+      try {
+        const found = await probeWifiCandidates(candidates, {
+          port: WIFI_DEFAULT_PORT,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (found) {
+          setAutoFoundHost(found);
+          setWifiHost(found);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+      } catch {
+        // ignore — fall back to the static-preset chooser
+      } finally {
+        if (!controller.signal.aborted) setWifiProbing(false);
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      setWifiProbing(false);
+    };
+  }, [showWifiEntry, deviceIp, savedWifiHost]);
 
   const handleStartDemo = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -603,6 +647,22 @@ export default function ConnectionScreen() {
                     </TouchableOpacity>
                   )}
                 </View>
+                {wifiProbing && (
+                  <View style={[styles.wifiProbeRow, { backgroundColor: colors.primary + "12", borderColor: colors.primary + "33" }]}>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={[styles.wifiProbeText, { color: colors.primary }]}>
+                      Searching your network for the adapter…
+                    </Text>
+                  </View>
+                )}
+                {!wifiProbing && autoFoundHost && (
+                  <View style={[styles.wifiProbeRow, { backgroundColor: colors.success + "14", borderColor: colors.success + "44" }]}>
+                    <MaterialCommunityIcons name="check-circle" size={15} color={colors.success} />
+                    <Text style={[styles.wifiProbeText, { color: colors.success }]}>
+                      Found your adapter at {autoFoundHost} — tap Connect below
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.wifiLabelRow}>
                   <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Wi-Fi Adapter IP</Text>
                   {savedWifiHost && wifiHost.trim() === savedWifiHost && (
@@ -1094,6 +1154,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
   },
+  wifiProbeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  wifiProbeText: { fontFamily: "Inter_500Medium", fontSize: 12, flex: 1 },
   wifiPresetRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   wifiPresetChip: {
     flexDirection: "row",

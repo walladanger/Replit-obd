@@ -27,6 +27,14 @@ export function subnetOf(ip: string | null | undefined): string | null {
   return `${octets[0]}.${octets[1]}.${octets[2]}`;
 }
 
+/**
+ * Common host octets to probe within the detected /24, beyond the matched preset
+ * and the guessed gateway. ELM327 Wi-Fi dongles overwhelmingly sit on `.1` or
+ * `.10`; the rest are pragmatic fallbacks seen in the wild. Kept short so the
+ * sequential probe stays fast and time-boxed.
+ */
+export const WIFI_PROBE_HOST_OCTETS = [1, 10, 5, 100, 254] as const;
+
 export interface WifiHostSuggestion {
   /** Presets reordered so subnet matches come first. Falls back to the input order. */
   presets: string[];
@@ -63,4 +71,33 @@ export function suggestWifiHosts(
     suggestedGateway: gatewayIsPreset ? null : gateway,
     subnet,
   };
+}
+
+/**
+ * Build the ordered, de-duplicated list of candidate adapter IPs to actively
+ * probe within the device's detected /24, so we can confirm the real adapter IP
+ * instead of guessing. Order (most-likely first):
+ *   1. the preset matching the joined subnet, if any
+ *   2. the guessed gateway `${subnet}.1`
+ *   3. a small set of common host octets in the same /24
+ *
+ * The device's own address is never probed. Returns an empty list when no usable
+ * /24 can be derived (e.g. web preview or unavailable network info), signalling
+ * the caller to fall back to the static-preset chooser.
+ */
+export function wifiProbeCandidates(
+  deviceIp: string | null | undefined,
+  presets: readonly string[],
+): string[] {
+  const { matchedPreset, subnet } = suggestWifiHosts(deviceIp, presets);
+  if (!subnet) return [];
+  const self = deviceIp ? deviceIp.trim() : null;
+  const ordered: string[] = [];
+  const push = (ip: string | null) => {
+    if (ip && ip !== self && !ordered.includes(ip)) ordered.push(ip);
+  };
+  push(matchedPreset);
+  push(`${subnet}.1`);
+  for (const octet of WIFI_PROBE_HOST_OCTETS) push(`${subnet}.${octet}`);
+  return ordered;
 }
