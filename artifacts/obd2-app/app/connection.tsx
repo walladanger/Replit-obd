@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Network from "expo-network";
 import {
   ActivityIndicator,
   Linking,
@@ -24,7 +25,12 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { useColors } from "@/hooks/useColors";
 import { useOBD, DiscoveredAdapter } from "@/context/OBDContext";
-import { makeWifiAdapter, WIFI_DEFAULT_HOST, WIFI_DEFAULT_PORT } from "@/services/elm327";
+import {
+  makeWifiAdapter,
+  WIFI_DEFAULT_HOST,
+  WIFI_DEFAULT_PORT,
+  suggestWifiHosts,
+} from "@/services/elm327";
 import { isWebBluetoothSupported } from "@/services/webBluetooth";
 
 const WIFI_HOST_STORAGE_KEY = "wifiAdapterHost";
@@ -65,6 +71,7 @@ export default function ConnectionScreen() {
   const [savedWifiHost, setSavedWifiHost] = useState<string | null>(null);
   const [showWifiEntry, setShowWifiEntry] = useState(false);
   const [demoStarting, setDemoStarting] = useState(false);
+  const [deviceIp, setDeviceIp] = useState<string | null>(null);
 
   useEffect(() => {
     AsyncStorage.getItem(WIFI_HOST_STORAGE_KEY).then((stored) => {
@@ -74,6 +81,39 @@ export default function ConnectionScreen() {
       }
     });
   }, []);
+
+  // Once the Wi-Fi entry panel opens, read the phone's current IPv4 address so we
+  // can suggest the adapter IP that matches the joined hotspot's subnet. Fails
+  // gracefully on web preview / when network info is unavailable.
+  useEffect(() => {
+    if (!showWifiEntry) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const ip = await Network.getIpAddressAsync();
+        if (!cancelled) setDeviceIp(ip ?? null);
+      } catch {
+        if (!cancelled) setDeviceIp(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showWifiEntry]);
+
+  const wifiSuggestion = useMemo(
+    () => suggestWifiHosts(deviceIp, WIFI_HOST_PRESETS),
+    [deviceIp],
+  );
+
+  // When network info reveals a likely adapter IP and the user has no saved host
+  // and hasn't touched the field, pre-fill the best guess so they rarely have to type.
+  useEffect(() => {
+    if (savedWifiHost) return;
+    if (wifiHost !== WIFI_DEFAULT_HOST) return;
+    const best = wifiSuggestion.matchedPreset ?? wifiSuggestion.suggestedGateway;
+    if (best) setWifiHost(best);
+  }, [wifiSuggestion, savedWifiHost, wifiHost]);
 
   const handleStartDemo = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -573,8 +613,55 @@ export default function ConnectionScreen() {
                   )}
                 </View>
                 <View style={styles.wifiPresetRow}>
-                  {WIFI_HOST_PRESETS.map((preset) => {
+                  {wifiSuggestion.suggestedGateway && (
+                    <TouchableOpacity
+                      key={wifiSuggestion.suggestedGateway}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setWifiHost(wifiSuggestion.suggestedGateway!);
+                      }}
+                      activeOpacity={0.8}
+                      style={[
+                        styles.wifiPresetChip,
+                        {
+                          backgroundColor:
+                            wifiHost.trim() === wifiSuggestion.suggestedGateway
+                              ? colors.primary
+                              : colors.success + "1A",
+                          borderColor:
+                            wifiHost.trim() === wifiSuggestion.suggestedGateway
+                              ? colors.primary
+                              : colors.success + "66",
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="router-wireless"
+                        size={12}
+                        color={
+                          wifiHost.trim() === wifiSuggestion.suggestedGateway
+                            ? colors.primaryForeground
+                            : colors.success
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.wifiPresetText,
+                          {
+                            color:
+                              wifiHost.trim() === wifiSuggestion.suggestedGateway
+                                ? colors.primaryForeground
+                                : colors.success,
+                          },
+                        ]}
+                      >
+                        {wifiSuggestion.suggestedGateway}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {wifiSuggestion.presets.map((preset) => {
                     const active = wifiHost.trim() === preset;
+                    const matchesNetwork = preset === wifiSuggestion.matchedPreset;
                     return (
                       <TouchableOpacity
                         key={preset}
@@ -586,15 +673,36 @@ export default function ConnectionScreen() {
                         style={[
                           styles.wifiPresetChip,
                           {
-                            backgroundColor: active ? colors.primary : colors.secondary,
-                            borderColor: active ? colors.primary : colors.border,
+                            backgroundColor: active
+                              ? colors.primary
+                              : matchesNetwork
+                              ? colors.success + "1A"
+                              : colors.secondary,
+                            borderColor: active
+                              ? colors.primary
+                              : matchesNetwork
+                              ? colors.success + "66"
+                              : colors.border,
                           },
                         ]}
                       >
+                        {matchesNetwork && (
+                          <MaterialCommunityIcons
+                            name="check-circle"
+                            size={12}
+                            color={active ? colors.primaryForeground : colors.success}
+                          />
+                        )}
                         <Text
                           style={[
                             styles.wifiPresetText,
-                            { color: active ? colors.primaryForeground : colors.foreground },
+                            {
+                              color: active
+                                ? colors.primaryForeground
+                                : matchesNetwork
+                                ? colors.success
+                                : colors.foreground,
+                            },
                           ]}
                         >
                           {preset}
@@ -603,6 +711,16 @@ export default function ConnectionScreen() {
                     );
                   })}
                 </View>
+                {wifiSuggestion.subnet && (wifiSuggestion.matchedPreset || wifiSuggestion.suggestedGateway) && (
+                  <View style={styles.wifiSuggestHintRow}>
+                    <MaterialCommunityIcons name="lan-connect" size={12} color={colors.success} />
+                    <Text style={[styles.wifiSuggestHint, { color: colors.success }]}>
+                      {wifiSuggestion.matchedPreset
+                        ? `Matched to your network (${wifiSuggestion.subnet}.x)`
+                        : `Suggested gateway for your network (${wifiSuggestion.subnet}.x)`}
+                    </Text>
+                  </View>
+                )}
                 <TextInput
                   value={wifiHost}
                   onChangeText={setWifiHost}
@@ -978,12 +1096,17 @@ const styles = StyleSheet.create({
   },
   wifiPresetRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   wifiPresetChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
   },
   wifiPresetText: { fontFamily: "Inter_500Medium", fontSize: 12 },
+  wifiSuggestHintRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: -2 },
+  wifiSuggestHint: { fontFamily: "Inter_500Medium", fontSize: 11, flex: 1 },
   wifiHint: { fontFamily: "Inter_400Regular", fontSize: 11 },
   wifiConnectBtn: {
     paddingVertical: 11,

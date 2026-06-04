@@ -55,6 +55,10 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
   },
 }));
 
+jest.mock("expo-network", () => ({
+  getIpAddressAsync: jest.fn().mockResolvedValue("0.0.0.0"),
+}));
+
 const mockedUseOBD = useOBD as jest.MockedFunction<typeof useOBD>;
 
 function buildOBDValue(overrides: Partial<ReturnType<typeof useOBD>> = {}) {

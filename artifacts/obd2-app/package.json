@@ -72,6 +72,7 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
+    "expo-network": "~8.0.8",
     "react-native-ble-plx": "3.5.1",
     "react-native-tcp-socket": "^6.2.0"
   }
