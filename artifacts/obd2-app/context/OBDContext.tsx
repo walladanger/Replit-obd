@@ -26,6 +26,7 @@ import {
   parsePID,
   parseVoltage,
   DiscoveredAdapter,
+  ITransport,
   ELM327,
   scanBleAdapters,
   connectBleAdapter,
@@ -728,8 +729,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     setAdapterName(name);
 
     if (isRealAdapter) {
+      let transport: ITransport | undefined;
       try {
-        let transport;
         if (adapterOrName.type === "ble") {
           transport = await connectBleAdapter(adapterOrName.id);
         } else {
@@ -758,6 +759,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setConnectionMode("simulated");
         setConnectionStatus("disconnected");
         setAdapterName(null);
+        try {
+          transport?.disconnect();
+        } catch {}
+        // Surface the discovered GATT layout so failures are diagnosable on-device.
+        const diag = transport?.diagnostics;
+        if (diag && err?.message && !err.message.includes(diag)) {
+          throw new Error(`${err.message}\n${diag}`);
+        }
         throw err;
       }
     }
@@ -799,11 +808,24 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       transport = await connectViaBluetooth();
       updateStep("connect", "done", `Paired: ${transport.deviceName}`);
       setAdapterName(transport.deviceName);
-      await delay(200);
+      // Let the BLE link settle before the first command — some clones drop it.
+      await delay(400);
 
-      // Step 2 — ATZ reset
+      // Step 2 — ATZ reset (retry once; some clones swallow the first command)
       updateStep("reset", "running", "ATZ — resetting adapter…");
-      const resetResp = await transport.sendCommand(AT.RESET, 5000);
+      let resetResp = "";
+      try {
+        resetResp = await transport.sendCommand(AT.RESET, 5000);
+      } catch {
+        await delay(400);
+        try {
+          resetResp = await transport.sendCommand(AT.RESET, 5000);
+        } catch {
+          updateStep("reset", "error", "No response to ATZ");
+          const diag = transport.diagnostics ? `\n${transport.diagnostics}` : "";
+          throw new Error(`Adapter did not respond to ATZ (reset).${diag}`);
+        }
+      }
       const elmVersion = parseElmVersion(resetResp);
       updateStep("reset", "done", `${elmVersion} OK`);
       await delay(150);

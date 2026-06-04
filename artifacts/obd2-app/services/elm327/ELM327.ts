@@ -41,31 +41,71 @@ export interface LivePIDResult {
   rawHex: Partial<Record<keyof LivePIDData, string>>;
 }
 
+/**
+ * Quiet window (ms) before a response with no '>' prompt is soft-resolved.
+ * Long enough not to truncate slow multi-frame replies, short enough to stay
+ * well within every command timeout.
+ */
+const SOFT_RESOLVE_QUIET_MS = 600;
+
 export class ELM327 {
   private buffer = "";
   private dataListener: ((chunk: string) => void) | null = null;
   private responseResolve: ((value: string) => void) | null = null;
   private responseReject: ((err: Error) => void) | null = null;
   private responseTimer: ReturnType<typeof setTimeout> | null = null;
+  private quietTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly transport: ITransport) {
     this.transport.onData((chunk) => this.handleChunk(chunk));
   }
 
+  private clearTimers(): void {
+    if (this.responseTimer) {
+      clearTimeout(this.responseTimer);
+      this.responseTimer = null;
+    }
+    if (this.quietTimer) {
+      clearTimeout(this.quietTimer);
+      this.quietTimer = null;
+    }
+  }
+
+  private settle(response: string): void {
+    if (!this.responseResolve) return;
+    this.buffer = "";
+    this.clearTimers();
+    const resolve = this.responseResolve;
+    this.responseResolve = null;
+    this.responseReject = null;
+    resolve(response);
+  }
+
   private handleChunk(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.includes(">") && this.responseResolve) {
-      const response = this.buffer;
-      this.buffer = "";
-      if (this.responseTimer) {
-        clearTimeout(this.responseTimer);
-        this.responseTimer = null;
-      }
-      const resolve = this.responseResolve;
-      this.responseResolve = null;
-      this.responseReject = null;
-      resolve(response);
+    if (!this.responseResolve) return;
+
+    // ELM327 terminates every response with the '>' prompt.
+    if (this.buffer.includes(">")) {
+      this.settle(this.buffer);
+      return;
     }
+
+    // Soft resolve: some clones omit the '>' prompt. Once a complete line has
+    // arrived and the stream goes quiet, resolve with what we have. The window
+    // is deliberately long (well under any command timeout) so that slow
+    // multi-frame replies — VIN (0902), DTC lists — are not truncated when
+    // their frames arrive with gaps between BLE notifications.
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = setTimeout(() => {
+      if (
+        this.responseResolve &&
+        /[\r\n]/.test(this.buffer) &&
+        this.buffer.trim().length > 0
+      ) {
+        this.settle(this.buffer);
+      }
+    }, SOFT_RESOLVE_QUIET_MS);
   }
 
   async sendCommand(cmd: string, timeoutMs = 3000): Promise<string> {
@@ -79,10 +119,11 @@ export class ELM327 {
         this.responseResolve = null;
         this.responseReject = null;
         this.buffer = "";
+        this.clearTimers();
         reject(new ELMError(`Timeout waiting for response to "${cmd}"`));
       }, timeoutMs);
       this.transport.send(cmd + "\r").catch((err) => {
-        if (this.responseTimer) clearTimeout(this.responseTimer);
+        this.clearTimers();
         this.responseResolve = null;
         this.responseReject = null;
         reject(err);
@@ -95,7 +136,15 @@ export class ELM327 {
    * Returns the firmware version string from ATZ.
    */
   async initialize(): Promise<string> {
-    const atz = await this.sendCommand("ATZ", 6000);
+    // Some clones swallow the very first command after connecting (the link is
+    // still settling), so retry ATZ once after a short pause before giving up.
+    let atz: string;
+    try {
+      atz = await this.sendCommand("ATZ", 6000);
+    } catch {
+      await new Promise((r) => setTimeout(r, 400));
+      atz = await this.sendCommand("ATZ", 6000);
+    }
     await this.sendCommand("ATE0");
     await this.sendCommand("ATL0");
     await this.sendCommand("ATS0");

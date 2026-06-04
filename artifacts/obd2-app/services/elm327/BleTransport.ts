@@ -18,17 +18,17 @@
 
 import { Platform, PermissionsAndroid } from "react-native";
 import type { ITransport, DiscoveredAdapter } from "./types";
+import {
+  CharCaps,
+  describeGatt,
+  isKnownObdService,
+  selectNotifyChars,
+  selectWriteChar,
+} from "./bleSelect";
 
 export type BluetoothPermissionResult =
   | { granted: true }
   | { granted: false; message: string };
-
-const NUS_SERVICE  = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
-const NUS_WRITE    = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
-const NUS_NOTIFY   = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
-const FFF0_SERVICE = "0000FFF0-0000-1000-8000-00805F9B34FB";
-const FFF2_WRITE   = "0000FFF2-0000-1000-8000-00805F9B34FB";
-const FFF1_NOTIFY  = "0000FFF1-0000-1000-8000-00805F9B34FB";
 
 const OBD_NAME_PATTERNS = [
   /OBD/i, /ELM/i, /OBDLINK/i, /VEEPEAK/i, /BAFX/i,
@@ -141,14 +141,22 @@ export async function scanBleAdapters(durationMs = 5000): Promise<DiscoveredAdap
   return new Promise((resolve) => {
     const found = new Map<string, DiscoveredAdapter>();
 
+    // Scan with no service filter so we also catch adapters that don't advertise
+    // their GATT service UUID. Include a device if it either advertises a known
+    // OBD service or has an OBD-like name; this keeps non-OBD devices out while
+    // being far more permissive than a fixed service-UUID filter.
     manager.startDeviceScan(
-      [NUS_SERVICE, FFF0_SERVICE],
+      null,
       { allowDuplicates: false },
       (error: any, device: any) => {
         if (error) return;
         if (!device) return;
-        if (!looksLikeOBDAdapter(device.name) &&
-            !looksLikeOBDAdapter(device.localName)) return;
+
+        const advertised: string[] = device.serviceUUIDs ?? [];
+        const matchesService = advertised.some((u) => isKnownObdService(u));
+        const matchesName =
+          looksLikeOBDAdapter(device.name) || looksLikeOBDAdapter(device.localName);
+        if (!matchesService && !matchesName) return;
 
         const name = device.name || device.localName || `OBD2 (${device.id.slice(-5)})`;
         found.set(device.id, {
@@ -173,43 +181,64 @@ export async function scanBleAdapters(durationMs = 5000): Promise<DiscoveredAdap
 
 class BleTransportImpl implements ITransport {
   private dataCallback: ((chunk: string) => void) | null = null;
-  private subscription: any = null;
+  private subscriptions: any[] = [];
 
   constructor(
     private readonly device: any,
-    private readonly serviceUUID: string,
-    private readonly writeUUID: string,
-    private readonly notifyUUID: string
+    private readonly writeChar: CharCaps,
+    private readonly notifyChars: CharCaps[],
+    readonly diagnostics: string
   ) {}
 
   async send(data: string): Promise<void> {
     const encoded = btoa(data);
-    await this.device.writeCharacteristicWithResponseForService(
-      this.serviceUUID,
-      this.writeUUID,
-      encoded
-    );
+    // Many ELM327 clones only accept "write without response" — use it when the
+    // characteristic supports it, otherwise fall back to an acknowledged write.
+    if (this.writeChar.writeWithoutResponse) {
+      await this.device.writeCharacteristicWithoutResponseForService(
+        this.writeChar.serviceUUID,
+        this.writeChar.uuid,
+        encoded
+      );
+    } else {
+      await this.device.writeCharacteristicWithResponseForService(
+        this.writeChar.serviceUUID,
+        this.writeChar.uuid,
+        encoded
+      );
+    }
   }
 
   onData(callback: (chunk: string) => void): void {
-    if (this.subscription) {
-      this.subscription.remove?.();
-    }
+    this.clearSubscriptions();
     this.dataCallback = callback;
-    this.subscription = this.device.monitorCharacteristicForService(
-      this.serviceUUID,
-      this.notifyUUID,
-      (error: any, characteristic: any) => {
-        if (error || !characteristic?.value) return;
-        const decoded = atob(characteristic.value);
-        this.dataCallback?.(decoded);
-      }
-    );
+    // Subscribe to every notify/indicate characteristic — some adapters answer
+    // on a characteristic other than the expected RX one.
+    for (const n of this.notifyChars) {
+      const sub = this.device.monitorCharacteristicForService(
+        n.serviceUUID,
+        n.uuid,
+        (error: any, characteristic: any) => {
+          if (error || !characteristic?.value) return;
+          const decoded = atob(characteristic.value);
+          this.dataCallback?.(decoded);
+        }
+      );
+      this.subscriptions.push(sub);
+    }
+  }
+
+  private clearSubscriptions(): void {
+    for (const sub of this.subscriptions) {
+      try {
+        sub?.remove?.();
+      } catch {}
+    }
+    this.subscriptions = [];
   }
 
   disconnect(): void {
-    this.subscription?.remove?.();
-    this.subscription = null;
+    this.clearSubscriptions();
     this.dataCallback = null;
     try {
       this.device.cancelConnection();
@@ -219,8 +248,11 @@ class BleTransportImpl implements ITransport {
 
 /**
  * Connect to a BLE OBD2 adapter by device ID.
- * Tries NUS service first, then falls back to FFF0 service.
- * Returns an ITransport ready for ELM327 communication.
+ *
+ * Discovers every characteristic on the device and picks the write/notify
+ * characteristics by capability (rather than a fixed UUID table) so the widest
+ * range of ELM327 clones work. Throws with a GATT summary if no usable
+ * characteristics are found.
  */
 export async function connectBleAdapter(deviceId: string): Promise<ITransport> {
   const manager = getBleManager();
@@ -232,26 +264,38 @@ export async function connectBleAdapter(deviceId: string): Promise<ITransport> {
   await device.discoverAllServicesAndCharacteristics();
 
   const services = await device.services();
-  const serviceUUIDs = services.map((s: any) => (s.uuid as string).toUpperCase());
+  const caps: CharCaps[] = [];
+  for (const svc of services) {
+    let chars: any[] = [];
+    try {
+      chars = await svc.characteristics();
+    } catch {
+      continue;
+    }
+    for (const c of chars) {
+      caps.push({
+        uuid: c.uuid,
+        serviceUUID: c.serviceUUID ?? svc.uuid,
+        write: !!c.isWritableWithResponse,
+        writeWithoutResponse: !!c.isWritableWithoutResponse,
+        notify: !!c.isNotifiable,
+        indicate: !!c.isIndicatable,
+      });
+    }
+  }
 
-  let serviceUUID: string;
-  let writeUUID: string;
-  let notifyUUID: string;
+  const writeChar = selectWriteChar(caps);
+  const notifyChars = selectNotifyChars(caps, writeChar?.serviceUUID);
+  const diagnostics = describeGatt(caps);
 
-  if (serviceUUIDs.includes(NUS_SERVICE.toUpperCase())) {
-    serviceUUID = NUS_SERVICE;
-    writeUUID   = NUS_WRITE;
-    notifyUUID  = NUS_NOTIFY;
-  } else if (serviceUUIDs.includes(FFF0_SERVICE.toUpperCase())) {
-    serviceUUID = FFF0_SERVICE;
-    writeUUID   = FFF2_WRITE;
-    notifyUUID  = FFF1_NOTIFY;
-  } else {
+  if (!writeChar || notifyChars.length === 0) {
+    try {
+      await device.cancelConnection();
+    } catch {}
     throw new Error(
-      "No recognised ELM327 UART service found on this device. " +
-      `Available services: ${serviceUUIDs.join(", ")}`
+      "No usable ELM327 characteristics found on this adapter.\n" + diagnostics
     );
   }
 
-  return new BleTransportImpl(device, serviceUUID, writeUUID, notifyUUID);
+  return new BleTransportImpl(device, writeChar, notifyChars, diagnostics);
 }
