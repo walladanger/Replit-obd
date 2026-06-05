@@ -32,13 +32,18 @@ export function makeWifiAdapter(host: string, port: number): DiscoveredAdapter {
 class WifiTransportImpl implements ITransport {
   private socket: import("react-native-tcp-socket").TcpSocket;
   private dataCallback: ((chunk: string) => void) | null = null;
+  // Keep a stable reference to the bound data handler so disconnect() can detach
+  // it from the socket — destroying the socket alone leaves the listener bound,
+  // which leaks if the same socket object is ever reused or inspected.
+  private readonly onSocketData: (data: Buffer) => void;
 
   constructor(socket: import("react-native-tcp-socket").TcpSocket) {
     this.socket = socket;
-    this.socket.on("data", (data: Buffer) => {
+    this.onSocketData = (data: Buffer) => {
       const str = data.toString("ascii");
       this.dataCallback?.(str);
-    });
+    };
+    this.socket.on("data", this.onSocketData);
   }
 
   async send(data: string): Promise<void> {
@@ -56,8 +61,23 @@ class WifiTransportImpl implements ITransport {
 
   disconnect(): void {
     this.dataCallback = null;
+    try {
+      this.socket.removeListener("data", this.onSocketData);
+    } catch {}
     this.socket.destroy();
   }
+}
+
+/**
+ * Build a Wi-Fi transport over an already-connected TCP socket. Exposed as a
+ * thin, dependency-free seam so the socket teardown / failed-write paths can be
+ * unit-tested with a mocked socket (the native `connectWifiAdapter` path cannot
+ * run off-device).
+ */
+export function createWifiTransport(
+  socket: import("react-native-tcp-socket").TcpSocket
+): ITransport {
+  return new WifiTransportImpl(socket);
 }
 
 /**
