@@ -247,6 +247,22 @@ class BleTransportImpl implements ITransport {
 }
 
 /**
+ * Build a BLE transport over an already-connected device and its chosen
+ * characteristics. Exposed as a thin, dependency-free seam so the subscription /
+ * failed-write / teardown paths can be unit-tested with a mocked
+ * react-native-ble-plx device (the native `connectBleAdapter` path needs a
+ * custom dev client and cannot run off-device).
+ */
+export function createBleTransport(
+  device: any,
+  writeChar: CharCaps,
+  notifyChars: CharCaps[],
+  diagnostics = ""
+): ITransport {
+  return new BleTransportImpl(device, writeChar, notifyChars, diagnostics);
+}
+
+/**
  * Connect to a BLE OBD2 adapter by device ID.
  *
  * Discovers every characteristic on the device and picks the write/notify
