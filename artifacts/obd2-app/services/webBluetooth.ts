@@ -25,7 +25,7 @@ export interface OBDTransport {
 
 // ─── BLE Transport implementation ────────────────────────────────────────────
 
-class BLETransport implements OBDTransport {
+export class BLETransport implements OBDTransport {
   readonly deviceName: string;
   readonly diagnostics: string;
   private device: BluetoothDevice;

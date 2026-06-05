@@ -39,3 +39,8 @@ can match, so the negative lookahead actually decides correctly.
 - Heavy native deps are mocked per-test (reanimated, safe-area-context, vector-icons,
   expo-haptics, expo-router, AsyncStorage) and the screen's context hook is mocked to
   drive UI state deterministically.
+- Expo's "winter" runtime installs a `TextDecoder` polyfill that throws
+  `RangeError: Unknown encoding: latin1` for labels the native browser/Node decoders
+  accept (e.g. `new TextDecoder("latin1")`). Code that decodes with such a label is
+  fine in a real browser but breaks under jest-expo. Fix in the test: in `beforeAll`,
+  overwrite `global.TextDecoder`/`TextEncoder` with Node's `util` versions.
