@@ -117,6 +117,46 @@ describe("ELM327 response assembly", () => {
     expect(res).toContain("31 47 31 4A");
   });
 
+  it("drops unsolicited chatter that arrives while no command is pending", async () => {
+    jest.useFakeTimers();
+    const t = new ManualTransport();
+    const elm = new ELM327(t);
+
+    // Stray adapter chatter arrives while the link is idle (no command in
+    // flight): some clones emit status text or keep-alive noise, with or
+    // without a trailing prompt.
+    t.emit("STOPPED\r\r>");
+    t.emit("SEARCHING...\r");
+
+    // Now issue a command. It must resolve with ONLY its own response — the
+    // earlier idle noise must not bleed in.
+    const p = elm.sendCommand("010C", 3000);
+    t.emit("41 0C 1A F8\r\r>");
+    const res = await p;
+    expect(res).toContain("41 0C");
+    expect(res).not.toContain("STOPPED");
+    expect(res).not.toContain("SEARCHING");
+  });
+
+  it("drops idle chatter that arrives between two commands", async () => {
+    jest.useFakeTimers();
+    const t = new ManualTransport();
+    const elm = new ELM327(t);
+
+    const p1 = elm.sendCommand("0100", 3000);
+    t.emit("41 00 BE 3E B8 11\r\r>");
+    await expect(p1).resolves.toContain("41 00");
+
+    // Unsolicited bytes arrive in the gap before the next command is sent.
+    t.emit("UNABLE TO CONNECT\r\r>");
+
+    const p2 = elm.sendCommand("010C", 3000);
+    t.emit("41 0C 1A F8\r\r>");
+    const res = await p2;
+    expect(res).toContain("41 0C");
+    expect(res).not.toContain("UNABLE TO CONNECT");
+  });
+
   it("leftover bytes from one command do not satisfy the next command", async () => {
     jest.useFakeTimers();
     const t = new ManualTransport();

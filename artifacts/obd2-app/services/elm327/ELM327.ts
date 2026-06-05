@@ -82,8 +82,14 @@ export class ELM327 {
   }
 
   private handleChunk(chunk: string): void {
+    // Some ELM327 clones emit unsolicited bytes (status text, keep-alive noise)
+    // while no command is in flight. Drop them — and clear any residue — so the
+    // chatter cannot bleed into the next command's response.
+    if (!this.responseResolve) {
+      this.buffer = "";
+      return;
+    }
     this.buffer += chunk;
-    if (!this.responseResolve) return;
 
     // ELM327 terminates every response with the '>' prompt.
     if (this.buffer.includes(">")) {
@@ -113,6 +119,9 @@ export class ELM327 {
       return Promise.reject(new ELMError("Command already in flight"));
     }
     return new Promise<string>((resolve, reject) => {
+      // Start from a clean buffer so any stray chatter that slipped in cannot
+      // contaminate this command's response.
+      this.buffer = "";
       this.responseResolve = resolve;
       this.responseReject = reject;
       this.responseTimer = setTimeout(() => {

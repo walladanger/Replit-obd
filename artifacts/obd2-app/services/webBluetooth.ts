@@ -69,6 +69,18 @@ class BLETransport implements OBDTransport {
   private handleData = (event: Event) => {
     const target = event.target as BluetoothRemoteGATTCharacteristic;
     const chunk = new TextDecoder("latin1").decode(target.value!);
+
+    // Some ELM327 clones emit unsolicited bytes (status text, keep-alive noise)
+    // while no command is awaiting a response. Drop them — and clear any residue
+    // — so the chatter cannot bleed into the next command's response.
+    if (this.waiters.length === 0) {
+      this.buffer = "";
+      if (this.quietTimer) {
+        clearTimeout(this.quietTimer);
+        this.quietTimer = null;
+      }
+      return;
+    }
     this.buffer += chunk;
 
     // ELM327 ends every response with the '>' prompt.
