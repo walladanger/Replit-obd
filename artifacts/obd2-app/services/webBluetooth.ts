@@ -6,18 +6,12 @@ import {
   selectNotifyChars,
   selectWriteChar,
 } from "./elm327/bleSelect";
+import { BLEResponseAssembler } from "./elm327/bleResponseAssembler";
 
 export const isWebBluetoothSupported: boolean =
   Platform.OS === "web" &&
   typeof navigator !== "undefined" &&
   "bluetooth" in navigator;
-
-/**
- * Quiet window (ms) before a response with no '>' prompt is soft-resolved.
- * Long enough not to truncate slow multi-frame replies, short enough to stay
- * well within every command timeout.
- */
-const SOFT_RESOLVE_QUIET_MS = 600;
 
 // ─── Transport interface ──────────────────────────────────────────────────────
 
@@ -38,10 +32,7 @@ class BLETransport implements OBDTransport {
   private writeChar: BluetoothRemoteGATTCharacteristic;
   private writeWithoutResponse: boolean;
   private notifyChars: BluetoothRemoteGATTCharacteristic[];
-  private buffer = "";
-  // Queue of pending resolvers waiting for a complete response.
-  private waiters: Array<(response: string) => void> = [];
-  private quietTimer: ReturnType<typeof setTimeout> | null = null;
+  private assembler = new BLEResponseAssembler();
 
   constructor(
     device: BluetoothDevice,
@@ -69,50 +60,8 @@ class BLETransport implements OBDTransport {
   private handleData = (event: Event) => {
     const target = event.target as BluetoothRemoteGATTCharacteristic;
     const chunk = new TextDecoder("latin1").decode(target.value!);
-
-    // Some ELM327 clones emit unsolicited bytes (status text, keep-alive noise)
-    // while no command is awaiting a response. Drop them — and clear any residue
-    // — so the chatter cannot bleed into the next command's response.
-    if (this.waiters.length === 0) {
-      this.buffer = "";
-      if (this.quietTimer) {
-        clearTimeout(this.quietTimer);
-        this.quietTimer = null;
-      }
-      return;
-    }
-    this.buffer += chunk;
-
-    // ELM327 ends every response with the '>' prompt.
-    if (this.buffer.includes(">")) {
-      this.flush();
-      return;
-    }
-
-    // Soft resolve: some clones omit the '>' prompt. Once a complete line has
-    // arrived and the stream goes quiet, resolve with what we have. The window
-    // is deliberately long (well under any command timeout) so that slow
-    // multi-frame replies — VIN (0902), DTC lists — are not truncated when
-    // their frames arrive with gaps between BLE notifications.
-    if (this.quietTimer) clearTimeout(this.quietTimer);
-    this.quietTimer = setTimeout(() => {
-      if (/[\r\n]/.test(this.buffer) && this.buffer.trim().length > 0) {
-        this.flush();
-      }
-    }, SOFT_RESOLVE_QUIET_MS);
+    this.assembler.ingest(chunk);
   };
-
-  private flush() {
-    if (this.quietTimer) {
-      clearTimeout(this.quietTimer);
-      this.quietTimer = null;
-    }
-    if (this.buffer.length === 0) return;
-    const response = this.buffer;
-    this.buffer = "";
-    const resolve = this.waiters.shift();
-    if (resolve) resolve(response);
-  }
 
   private write(bytes: Uint8Array): Promise<void> {
     const value = bytes as unknown as BufferSource;
@@ -137,28 +86,23 @@ class BLETransport implements OBDTransport {
         resolve(response);
       };
       timer = setTimeout(() => {
-        const i = this.waiters.indexOf(wrapped);
-        if (i > -1) this.waiters.splice(i, 1);
+        this.assembler.unregister(wrapped);
         reject(new Error(`ELM timeout: ${cmd}`));
       }, timeoutMs);
 
-      this.waiters.push(wrapped);
+      this.assembler.register(wrapped);
 
       const bytes = new TextEncoder().encode(cmd + "\r");
       this.write(bytes).catch((err) => {
         clearTimeout(timer);
-        const i = this.waiters.indexOf(wrapped);
-        if (i > -1) this.waiters.splice(i, 1);
+        this.assembler.unregister(wrapped);
         reject(err);
       });
     });
   }
 
   close() {
-    if (this.quietTimer) {
-      clearTimeout(this.quietTimer);
-      this.quietTimer = null;
-    }
+    this.assembler.reset();
     for (const n of this.notifyChars) {
       try {
         n.removeEventListener(
