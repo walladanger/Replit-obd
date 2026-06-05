@@ -1,1 +1,2 @@
 - [jest-expo in a pnpm workspace](jest-expo-pnpm.md) — making Expo component tests run under pnpm's `.pnpm/` node_modules (transformIgnorePatterns anchor + RNTL v13/setup quirks).
+- [VAG control-module reading over ELM327](vag-elm327-reading.md) — CAN/UDS per-module reads (resp=req+0x6A), 3-byte UDS DTC decode, and the must-restore-ATSH-after-targeting pitfall.

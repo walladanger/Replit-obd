@@ -174,11 +174,24 @@ describe("VagProtocol", () => {
     expect(fake.sent).toContain("ATSH713"); // ABS request ID
     expect(fake.sent).toContain("ATCRA77D"); // ABS response ID
     expect(fake.sent).toContain("1902FF");
-    expect(fake.sent[fake.sent.length - 1]).toBe("ATCRA"); // filter cleared
+    // Adapter restored to the OBD broadcast header + open filter afterwards.
+    expect(fake.sent[fake.sent.length - 2]).toBe("ATSH7DF");
+    expect(fake.sent[fake.sent.length - 1]).toBe("ATCRA");
 
     expect(dtcs.map((d) => d.code)).toEqual(["P0107", "P0068"]);
     expect(dtcs[0].confirmed).toBe(true);
     expect(dtcs[1].pending).toBe(true);
+  });
+
+  it("restores the default OBD header after scanning so later reads aren't pinned", async () => {
+    const fake = new FakeAdapter({ "1902FF": "5902FF00000000\r>" });
+    const vag = new VagProtocol(fake);
+    await vag.scanModules(["01", "56"]);
+    // The last module targeted is 56 (ATSH767); the adapter must not be left
+    // pinned there — the final commands restore the broadcast header.
+    expect(fake.sent[fake.sent.length - 2]).toBe("ATSH7DF");
+    expect(fake.sent[fake.sent.length - 1]).toBe("ATCRA");
+    expect(fake.sent[fake.sent.length - 1]).not.toBe("ATSH767");
   });
 
   it("throws on a UDS negative response", async () => {

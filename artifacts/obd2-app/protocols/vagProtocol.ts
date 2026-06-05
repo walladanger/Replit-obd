@@ -330,7 +330,7 @@ export class VagProtocol {
       }
       return parseUdsDtcResponse(bytes);
     } finally {
-      await this.clearFilter();
+      await this.resetTargeting();
     }
   }
 
@@ -346,7 +346,7 @@ export class VagProtocol {
         try {
           return await this.request(buildReadDtcCommand(statusMask));
         } finally {
-          await this.clearFilter();
+          await this.resetTargeting();
         }
       })();
       if (bytes.length === 0 || parseNegativeResponse(bytes)) {
@@ -375,7 +375,7 @@ export class VagProtocol {
       if (parseNegativeResponse(bytes)) return false;
       return bytes[0] === UDS.CLEAR_DIAGNOSTIC_INFORMATION + 0x40;
     } finally {
-      await this.clearFilter();
+      await this.resetTargeting();
     }
   }
 
@@ -394,7 +394,7 @@ export class VagProtocol {
       }
       return [];
     } finally {
-      await this.clearFilter();
+      await this.resetTargeting();
     }
   }
 }
