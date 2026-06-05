@@ -15,6 +15,7 @@ import {
   VAG_ECUS,
   VAG_FAULT_CODES,
   VagEcu,
+  VagProtocol,
   buildProtocolSteps,
   getManufacturerProtocol,
 } from "@/protocols";
@@ -1087,10 +1088,85 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  /**
+   * Real VAG scan: walk every VAG control module over CAN/UDS, reading and
+   * decoding each module's stored DTCs. Modules that don't answer are reported
+   * as "not_found" rather than aborting the whole scan.
+   */
+  const scanVagModulesReal = useCallback(
+    async (commander: ELM327) => {
+      setIsSystemScanning(true);
+
+      const initial: EcuScanEntry[] = VAG_ECUS.map((ecu) => ({
+        ...ecu,
+        status: "pending",
+        faultCount: 0,
+        dtcs: [],
+        info: generateEcuInfo(ecu.address),
+      }));
+      setEcuScanResults(initial);
+
+      const vag = new VagProtocol(commander);
+      try {
+        await vag.configure();
+      } catch {
+        // Adapter couldn't switch to CAN mode — mark everything not_found.
+        const failed = initial.map((e) => ({ ...e, status: "not_found" as const }));
+        setEcuScanResults(failed);
+        await saveEcuResults(failed);
+        setIsSystemScanning(false);
+        return;
+      }
+
+      const results: EcuScanEntry[] = [];
+      for (const ecu of VAG_ECUS) {
+        setEcuScanResults((prev) =>
+          prev.map((e) => (e.address === ecu.address ? { ...e, status: "scanning" } : e))
+        );
+
+        const scan = await vag.scanModule(ecu.address);
+        const dtcs: DTC[] = scan.dtcs.map((d) => ({
+          code: d.code,
+          description: lookupDTCDescription(d.code, "VAG"),
+          severity: codeSeverity(d.code),
+          system: codeSystem(d.code),
+          pending: d.pending,
+          storedAt: Date.now(),
+          ecuAddress: ecu.address,
+          ecuName: ecu.name,
+          frequency: 1,
+        }));
+
+        const entry: EcuScanEntry = {
+          ...ecu,
+          status: scan.responded ? "found" : "not_found",
+          faultCount: dtcs.length,
+          dtcs,
+          info: generateEcuInfo(ecu.address),
+        };
+        results.push(entry);
+        setEcuScanResults((prev) => prev.map((e) => (e.address === ecu.address ? entry : e)));
+      }
+
+      await saveEcuResults(results);
+      setIsSystemScanning(false);
+    },
+    []
+  );
+
   const scanAllECUs = useCallback(async () => {
     if (connectionStatus !== "connected") return;
 
+    const activeVeh = vehicles.find((v) => v.id === activeVehicleId);
+    const mfr = activeVeh?.manufacturer ?? "generic";
+
     if (isRealModeRef.current && elm327Ref.current) {
+      // ── Real VAG multi-module scan (CAN / UDS) ───────────────────────────
+      if (mfr === "VAG") {
+        await scanVagModulesReal(elm327Ref.current);
+        return;
+      }
+
       setIsSystemScanning(true);
       const ecmEntry: EcuScanEntry = {
         address: "01",

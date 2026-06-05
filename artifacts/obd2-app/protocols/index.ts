@@ -1,4 +1,5 @@
 export * from "./vag";
+export * from "./vagProtocol";
 export * from "./bmw";
 
 export type ProtocolName = "ISO 15765-4 CAN (11/500)" | "ISO 14230-4 KWP (5 baud)" | "ISO 14229 UDS" | "SAE J1850 PWM" | "SAE J1850 VPW" | "ISO 9141-2";
