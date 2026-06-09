@@ -1,4 +1,5 @@
 import { ITransport, ELMError } from "./types";
+import { probeAtzReset } from "./atzHandshake";
 import {
   PIDS,
   extractDataBytes,
@@ -145,15 +146,23 @@ export class ELM327 {
    * Returns the firmware version string from ATZ.
    */
   async initialize(): Promise<string> {
-    // Some clones swallow the very first command after connecting (the link is
-    // still settling), so retry ATZ once after a short pause before giving up.
-    let atz: string;
-    try {
-      atz = await this.sendCommand("ATZ", 6000);
-    } catch {
-      await new Promise((r) => setTimeout(r, 400));
-      atz = await this.sendCommand("ATZ", 6000);
-    }
+    // Single-characteristic HM-10 / FFE0+FFE1 clones are picky about the GATT
+    // write mode and some swallow the first command. The adaptive handshake
+    // flushes the link, then tries ATZ in the preferred mode and, on failure,
+    // the alternate write mode — leaving whichever works selected.
+    const { response: atz } = await probeAtzReset(
+      {
+        getWriteWithoutResponse: () =>
+          this.transport.getWriteWithoutResponse?.() ?? false,
+        setWriteWithoutResponse: (v) =>
+          this.transport.setWriteWithoutResponse?.(v),
+        flush: async () => {
+          await this.transport.flush?.();
+        },
+        sendReset: (timeoutMs) => this.sendCommand("ATZ", timeoutMs),
+      },
+      { timeoutMs: 6000 }
+    );
     await this.sendCommand("ATE0");
     await this.sendCommand("ATL0");
     await this.sendCommand("ATS0");

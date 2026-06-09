@@ -32,6 +32,8 @@ import {
   scanBleAdapters,
   connectBleAdapter,
   connectWifiAdapter,
+  probeAtzReset,
+  AtzHandshakeError,
   isBleAvailable,
   makeWifiAdapter,
   requestBluetoothPermissions,
@@ -812,20 +814,32 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       // Let the BLE link settle before the first command — some clones drop it.
       await delay(400);
 
-      // Step 2 — ATZ reset (retry once; some clones swallow the first command)
+      // Step 2 — ATZ reset. Some single-characteristic HM-10 / FFE0+FFE1 clones
+      // only answer in the *other* GATT write mode, so the handshake flushes the
+      // link and adaptively falls back to the alternate write mode if needed.
       updateStep("reset", "running", "ATZ — resetting adapter…");
       let resetResp = "";
       try {
-        resetResp = await transport.sendCommand(AT.RESET, 5000);
-      } catch {
-        await delay(400);
-        try {
-          resetResp = await transport.sendCommand(AT.RESET, 5000);
-        } catch {
-          updateStep("reset", "error", "No response to ATZ");
-          const diag = transport.diagnostics ? `\n${transport.diagnostics}` : "";
-          throw new Error(`Adapter did not respond to ATZ (reset).${diag}`);
-        }
+        const result = await probeAtzReset(
+          {
+            getWriteWithoutResponse: () =>
+              transport!.getWriteWithoutResponse?.() ?? false,
+            setWriteWithoutResponse: (v) =>
+              transport!.setWriteWithoutResponse?.(v),
+            flush: async () => {
+              await transport!.flush?.();
+            },
+            sendReset: (timeoutMs) => transport!.sendCommand(AT.RESET, timeoutMs),
+          },
+          { timeoutMs: 5000 }
+        );
+        resetResp = result.response;
+      } catch (err) {
+        const modes =
+          err instanceof AtzHandshakeError ? `\nTried: ${err.modesTried.join(", ")}` : "";
+        const diag = transport.diagnostics ? `\n${transport.diagnostics}` : "";
+        updateStep("reset", "error", "No response to ATZ");
+        throw new Error(`Adapter did not respond to ATZ (reset).${modes}${diag}`);
       }
       const elmVersion = parseElmVersion(resetResp);
       updateStep("reset", "done", `${elmVersion} OK`);

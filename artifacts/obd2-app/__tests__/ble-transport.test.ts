@@ -283,6 +283,40 @@ describe("BleTransport cleanup", () => {
     expect(() => jest.advanceTimersByTime(4000)).not.toThrow();
   });
 
+  describe("adaptive write mode", () => {
+    it("seeds the active write mode from the characteristic capability", () => {
+      const { transport } = makeTransport({ writeWithoutResponse: true });
+      expect(transport.getWriteWithoutResponse?.()).toBe(true);
+      const other = makeTransport({ writeWithoutResponse: false });
+      expect(other.transport.getWriteWithoutResponse?.()).toBe(false);
+    });
+
+    it("switches the write method used by send() after setWriteWithoutResponse", async () => {
+      const { transport, writeWithout, writeWith } = makeTransport({
+        writeWithoutResponse: true,
+      });
+      transport.onData(() => {});
+      transport.setWriteWithoutResponse?.(false);
+      await transport.send("ATZ\r");
+      expect(writeWith).toHaveBeenCalledTimes(1);
+      expect(writeWithout).not.toHaveBeenCalled();
+    });
+
+    it("flush() writes a lone CR via the active write mode", async () => {
+      const { transport, writeWithout, writeWith } = makeTransport({
+        writeWithoutResponse: true,
+      });
+      await transport.flush?.();
+      expect(writeWithout).toHaveBeenCalledTimes(1);
+      expect(writeWith).not.toHaveBeenCalled();
+
+      const acked = makeTransport({ writeWithoutResponse: false });
+      await acked.transport.flush?.();
+      expect(acked.writeWith).toHaveBeenCalledTimes(1);
+      expect(acked.writeWithout).not.toHaveBeenCalled();
+    });
+  });
+
   describe("write method selection", () => {
     it("uses write-without-response when the characteristic supports it", async () => {
       const { elm, emit, writeWithout, writeWith } = makeHarness({

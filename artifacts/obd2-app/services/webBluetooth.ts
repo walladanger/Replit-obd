@@ -21,6 +21,12 @@ export interface OBDTransport {
   readonly diagnostics: string;
   sendCommand(cmd: string, timeoutMs?: number): Promise<string>;
   close(): void;
+  /** Whether "write without response" is the active write mode. */
+  getWriteWithoutResponse?(): boolean;
+  /** Switch the active write mode (used by the adaptive ATZ handshake). */
+  setWriteWithoutResponse?(useWithoutResponse: boolean): void;
+  /** Write a carriage return with no waiter to wake/flush the adapter. */
+  flush?(): Promise<void>;
 }
 
 // ─── BLE Transport implementation ────────────────────────────────────────────
@@ -33,6 +39,19 @@ export class BLETransport implements OBDTransport {
   private writeWithoutResponse: boolean;
   private notifyChars: BluetoothRemoteGATTCharacteristic[];
   private assembler = new BLEResponseAssembler();
+
+  getWriteWithoutResponse(): boolean {
+    return this.writeWithoutResponse;
+  }
+
+  setWriteWithoutResponse(useWithoutResponse: boolean): void {
+    this.writeWithoutResponse = useWithoutResponse;
+  }
+
+  /** Write a lone carriage return (no waiter) to wake/flush the adapter. */
+  async flush(): Promise<void> {
+    await this.write(new TextEncoder().encode("\r"));
+  }
 
   constructor(
     device: BluetoothDevice,

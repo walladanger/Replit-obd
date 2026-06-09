@@ -182,19 +182,35 @@ export async function scanBleAdapters(durationMs = 5000): Promise<DiscoveredAdap
 class BleTransportImpl implements ITransport {
   private dataCallback: ((chunk: string) => void) | null = null;
   private subscriptions: any[] = [];
+  /**
+   * Active write mode. Seeded from the characteristic's advertised capability,
+   * but switchable at runtime so the adaptive ATZ handshake can fall back to the
+   * other mode when a clone ignores the one we guessed.
+   */
+  private useWithoutResponse: boolean;
 
   constructor(
     private readonly device: any,
     private readonly writeChar: CharCaps,
     private readonly notifyChars: CharCaps[],
     readonly diagnostics: string
-  ) {}
+  ) {
+    this.useWithoutResponse = writeChar.writeWithoutResponse;
+  }
 
-  async send(data: string): Promise<void> {
+  getWriteWithoutResponse(): boolean {
+    return this.useWithoutResponse;
+  }
+
+  setWriteWithoutResponse(useWithoutResponse: boolean): void {
+    this.useWithoutResponse = useWithoutResponse;
+  }
+
+  private async writeRaw(data: string): Promise<void> {
     const encoded = btoa(data);
-    // Many ELM327 clones only accept "write without response" — use it when the
-    // characteristic supports it, otherwise fall back to an acknowledged write.
-    if (this.writeChar.writeWithoutResponse) {
+    // Many ELM327 clones only accept "write without response" — use the active
+    // mode, which the adaptive handshake may have switched at runtime.
+    if (this.useWithoutResponse) {
       await this.device.writeCharacteristicWithoutResponseForService(
         this.writeChar.serviceUUID,
         this.writeChar.uuid,
@@ -207,6 +223,15 @@ class BleTransportImpl implements ITransport {
         encoded
       );
     }
+  }
+
+  async send(data: string): Promise<void> {
+    await this.writeRaw(data);
+  }
+
+  /** Write a lone carriage return (no waiter) to wake/flush the adapter. */
+  async flush(): Promise<void> {
+    await this.writeRaw("\r");
   }
 
   onData(callback: (chunk: string) => void): void {

@@ -246,6 +246,45 @@ describe("BLETransport wiring", () => {
     });
   });
 
+  describe("adaptive write mode", () => {
+    it("reports and switches the active write mode", () => {
+      const { transport } = makeTransport({ writeWithoutResponse: true });
+      expect(transport.getWriteWithoutResponse()).toBe(true);
+      transport.setWriteWithoutResponse(false);
+      expect(transport.getWriteWithoutResponse()).toBe(false);
+    });
+
+    it("uses the alternate write method after switching mid-session", async () => {
+      const { transport, notify, write } = makeTransport({
+        writeWithoutResponse: true,
+      });
+      transport.setWriteWithoutResponse(false);
+      const p = transport.sendCommand("ATZ");
+      await Promise.resolve();
+      notify.emit("ELM327\r\r>");
+      await p;
+      expect(write.writeValueWithResponse).toHaveBeenCalledTimes(1);
+      expect(write.writeValueWithoutResponse).not.toHaveBeenCalled();
+    });
+
+    it("flush() writes a lone CR with no waiter registered", async () => {
+      const { transport, write, pending } = makeTransport({
+        writeWithoutResponse: false,
+      });
+      await transport.flush();
+      expect(write.writeValueWithResponse).toHaveBeenCalledTimes(1);
+      // A flush must not register a waiter, so stray bytes are dropped.
+      expect(pending()).toBe(0);
+    });
+
+    it("flush() honors the active write mode", async () => {
+      const { transport, write } = makeTransport({ writeWithoutResponse: true });
+      await transport.flush();
+      expect(write.writeValueWithoutResponse).toHaveBeenCalledTimes(1);
+      expect(write.writeValueWithResponse).not.toHaveBeenCalled();
+    });
+  });
+
   describe("close() teardown", () => {
     it("removes the listener, stops notifications, and disconnects gatt", () => {
       const { transport, notify, disconnect } = makeTransport();
