@@ -609,7 +609,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     await delay(300);
     updateStep("reset", "running");
     await delay(600);
-    updateStep("reset", "done", "ATZ — ELM327 v2.2 OK");
+    updateStep("reset", "done", "ATD + ATZ — ELM327 v2.2 OK");
     await delay(200);
     updateStep("elm", "running");
     await delay(500);
@@ -617,11 +617,11 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     await delay(200);
     updateStep("headers", "running");
     await delay(400);
-    updateStep("headers", "done", "Headers enabled");
+    updateStep("headers", "done", "ATE0 · ATL0 · ATS0 configured");
     await delay(200);
     updateStep("protocol", "running");
     await delay(500);
-    updateStep("protocol", "done", "ATSP0 — Auto-detect active");
+    updateStep("protocol", "done", "ATSP0 · ATAT2 — auto-protocol + adaptive timing");
     await delay(200);
     updateStep("bus_init", "running");
     await delay(800);
@@ -661,13 +661,13 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       throw err;
     }
 
-    updateStep("reset", "done", `ATZ — ${version} OK`);
+    updateStep("reset", "done", `ATD + ATZ — ${version} OK`);
     await delay(100);
     updateStep("elm", "done", `${version} identified`);
     await delay(100);
-    updateStep("headers", "done", "ATE0/ATL0/ATS0 configured");
+    updateStep("headers", "done", "ATE0 · ATL0 · ATS0 configured");
     await delay(100);
-    updateStep("protocol", "done", "ATSP0 — Auto-detect active");
+    updateStep("protocol", "done", "ATSP0 · ATAT2 — auto-protocol + adaptive timing");
     await delay(100);
     updateStep("bus_init", "running");
     await delay(500);
@@ -814,10 +814,13 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       // Let the BLE link settle before the first command — some clones drop it.
       await delay(400);
 
-      // Step 2 — ATZ reset. Some single-characteristic HM-10 / FFE0+FFE1 clones
-      // only answer in the *other* GATT write mode, so the handshake flushes the
-      // link and adaptively falls back to the alternate write mode if needed.
-      updateStep("reset", "running", "ATZ — resetting adapter…");
+      // Step 2 — ATD + ATZ reset. ATD restores factory defaults first (unsticks
+      // adapters with stale settings). Some single-characteristic HM-10 / FFE0+FFE1
+      // clones only answer in the *other* GATT write mode, so the handshake flushes
+      // the link and adaptively falls back to the alternate write mode if needed.
+      updateStep("reset", "running", "ATD + ATZ — resetting adapter…");
+      // ATD: restore defaults before hard reset. Non-fatal if unsupported.
+      await transport.sendCommand(AT.SET_DEFAULTS, 1500).catch(() => {});
       let resetResp = "";
       try {
         const result = await probeAtzReset(
@@ -859,10 +862,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       updateStep("headers", "done", "Headers disabled");
       await delay(150);
 
-      // Step 5 — Auto-detect protocol
-      updateStep("protocol", "running", "ATSP0 — auto protocol…");
+      // Step 5 — Auto-detect protocol + adaptive timing
+      updateStep("protocol", "running", "ATSP0 + ATAT2 — protocol & timing…");
       await transport.sendCommand(AT.AUTO_PROTOCOL);
-      updateStep("protocol", "done", "ATSP0 — Auto-detect active");
+      // ATAT2: aggressive adaptive timing — adapter trims its ECU wait window
+      // to match observed response latency, speeding up live PID polling.
+      // Non-fatal: older clones may respond "?" and we continue without it.
+      await transport.sendCommand(AT.ADAPTIVE_TIMING, 1500).catch(() => {});
+      updateStep("protocol", "done", "ATSP0 · ATAT2 — auto-protocol + adaptive timing");
       await delay(150);
 
       // Step 6 — Bus init / send first PID to trigger protocol detection

@@ -185,7 +185,8 @@ describe("ELM327 initialize ATZ retry", () => {
     "retries ATZ once when the first attempt times out",
     async () => {
       const t = new AutoTransport();
-      t.suppress.add(0); // first ATZ gets no response
+      // ATD is now index 0 (pre-reset defaults); the first ATZ is index 1.
+      t.suppress.add(1); // first ATZ gets no response → forces retry
       const elm = new ELM327(t);
 
       const version = await elm.initialize();

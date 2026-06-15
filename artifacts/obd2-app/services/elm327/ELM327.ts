@@ -146,6 +146,11 @@ export class ELM327 {
    * Returns the firmware version string from ATZ.
    */
   async initialize(): Promise<string> {
+    // ATD — restore factory defaults before the hard reset. This unsticks
+    // adapters that have stale settings from a previous session. Non-fatal:
+    // some clones respond "?" or time out; we proceed regardless.
+    await this.sendCommand("ATD", 1500).catch(() => {});
+
     // Single-characteristic HM-10 / FFE0+FFE1 clones are picky about the GATT
     // write mode and some swallow the first command. The adaptive handshake
     // flushes the link, then tries ATZ in the preferred mode and, on failure,
@@ -168,6 +173,10 @@ export class ELM327 {
     await this.sendCommand("ATS0");
     await this.sendCommand("ATH0");
     await this.sendCommand("ATSP0");
+    // ATAT2 — aggressive adaptive timing. The adapter learns the ECU's typical
+    // response latency and trims its wait window, speeding up live PID polling.
+    // Non-fatal: older clones may respond "?" and we continue without it.
+    await this.sendCommand("ATAT2", 1500).catch(() => {});
     const version = atz.replace(/[>\r\n]/g, "").trim();
     return version || "ELM327";
   }

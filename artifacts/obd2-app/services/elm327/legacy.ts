@@ -4,12 +4,16 @@
 
 // ELM327 AT command constants
 export const AT = {
+  SET_DEFAULTS: "ATD",
   RESET: "ATZ",
   ECHO_OFF: "ATE0",
   LINEFEEDS_OFF: "ATL0",
   SPACES_OFF: "ATS0",
   HEADERS_OFF: "ATH0",
   AUTO_PROTOCOL: "ATSP0",
+  /** Aggressive adaptive timing — adapter shortens its ECU wait window when
+   *  responses arrive quickly, noticeably speeding up live PID polling. */
+  ADAPTIVE_TIMING: "ATAT2",
   READ_VOLTAGE: "ATRV",
   VERSION: "ATI",
 } as const;
