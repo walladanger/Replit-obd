@@ -1,3 +1,4 @@
 - [jest-expo in a pnpm workspace](jest-expo-pnpm.md) — making Expo component tests run under pnpm's `.pnpm/` node_modules (transformIgnorePatterns anchor + RNTL v13/setup quirks).
 - [VAG control-module reading over ELM327](vag-elm327-reading.md) — CAN/UDS per-module reads (resp=req+0x6A), 3-byte UDS DTC decode, and the must-restore-ATSH-after-targeting pitfall.
 - [ELM327 BLE write-mode handshake](elm327-ble-write-mode.md) — single-char HM-10/FFE0 clones answer in only one GATT write mode; ATZ handshake must adapt mode at runtime + reject prompt-only flush echoes.
+- [expo-network IP/subnet suggestion](expo-network-ip-suggestion.md) — expo-network exposes no gateway/subnet API; infer the Wi-Fi adapter's /24 from the device's own IP.
