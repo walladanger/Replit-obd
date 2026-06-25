@@ -1,1 +1,2 @@
 attached_assets/FORScanLiteGP1.5.31_1780487181238.apk filter=lfs diff=lfs merge=lfs -text
+obd2-project.zip filter=lfs diff=lfs merge=lfs -text
