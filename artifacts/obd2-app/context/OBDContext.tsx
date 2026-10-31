@@ -537,6 +537,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const transportRef = useRef<OBDTransport | null>(null);
   const pollingActiveRef = useRef(false);
   const nativePollBusyRef = useRef(false);
+  const webPollBusyRef = useRef(false);
+  const pollGenerationRef = useRef(0);
   const scanBusyRef = useRef(false);
   const pollIntervalRef = useRef(pollIntervalMs);
   useEffect(() => { pollIntervalRef.current = pollIntervalMs; }, [pollIntervalMs]);
@@ -717,12 +719,15 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
    */
   const measureWifiLatency = useCallback(async () => {
     const elm = elm327Ref.current;
-    if (!elm) return;
+    if (!elm || nativePollBusyRef.current || scanBusyRef.current) return;
+    nativePollBusyRef.current = true;
     try {
       const ms = await elm.ping();
       setWifiLatencyMs(ms);
     } catch {
-      // Keep the previous reading on transient errors.
+      setWifiLatencyMs(null);
+    } finally {
+      nativePollBusyRef.current = false;
     }
   }, []);
 
@@ -1070,14 +1075,12 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const startLiveStream = useCallback(() => {
-    if (isLiveStreaming) return;
-    setIsLiveStreaming(true);
-
+  const startWebLiveLoop = useCallback(() => {
     if (transportRef.current) {
       // ── Real BLE polling loop (Web Bluetooth) ──────────────────────────────
       pollingActiveRef.current = true;
       const transport = transportRef.current;
+      const generation = ++pollGenerationRef.current;
 
       const PID_TO_FIELD: Record<string, keyof LiveData> = {
         "010C": "rpm",
@@ -1102,12 +1105,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         liveDataRef.current = initial;
         setLiveData(initial);
 
-        while (pollingActiveRef.current && transportRef.current) {
+        while (pollingActiveRef.current && transportRef.current === transport && generation === pollGenerationRef.current) {
           const cycleRaw: Partial<LiveData> = {};
           for (const pid of LIVE_POLL_SEQUENCE) {
-            if (!pollingActiveRef.current) break;
+            if (!pollingActiveRef.current || generation !== pollGenerationRef.current) break;
             try {
+              webPollBusyRef.current = true;
               const raw = await transport.sendCommand(pid, 3000);
+              if (generation !== pollGenerationRef.current) break;
               const val = parsePID(pid, raw);
               const field = PID_TO_FIELD[pid];
               if (field) {
@@ -1121,13 +1126,24 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
               }
             } catch {
               // Timeout or BLE error — keep polling other PIDs
+            } finally {
+              webPollBusyRef.current = false;
             }
           }
+          if (generation !== pollGenerationRef.current) break;
           setRawPidData(cycleRaw);
           // Honour configurable poll interval between cycles
           await new Promise<void>((r) => setTimeout(r, pollIntervalRef.current));
         }
       })();
+    }
+  }, []);
+
+  const startLiveStream = useCallback(() => {
+    if (isLiveStreaming || scanBusyRef.current) return;
+    setIsLiveStreaming(true);
+    if (transportRef.current) {
+      startWebLiveLoop();
     } else if (isRealModeRef.current && elm327Ref.current) {
       // ── Native BLE / Wi-Fi ELM327 polling ──────────────────────────────────
       pollRealLiveData();
@@ -1141,16 +1157,26 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setLiveData(next);
       }, 500);
     }
-  }, [isLiveStreaming, pollRealLiveData, pollIntervalMs]);
+  }, [isLiveStreaming, pollRealLiveData, pollIntervalMs, startWebLiveLoop]);
 
   const stopLiveStream = useCallback(() => {
     pollingActiveRef.current = false;
+    pollGenerationRef.current++;
     setIsLiveStreaming(false);
     if (streamIntervalRef.current) {
       clearInterval(streamIntervalRef.current);
       streamIntervalRef.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    if (!isLiveStreaming || !isRealModeRef.current || !elm327Ref.current) return;
+    if (streamIntervalRef.current) clearInterval(streamIntervalRef.current);
+    streamIntervalRef.current = setInterval(pollRealLiveData, pollIntervalMs);
+    return () => {
+      if (streamIntervalRef.current) clearInterval(streamIntervalRef.current);
+    };
+  }, [pollIntervalMs, isLiveStreaming, pollRealLiveData]);
 
   /**
    * Real VAG scan: walk every VAG control module over CAN/UDS, reading and
@@ -1221,8 +1247,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const scanAllECUs = useCallback(async () => {
     if (connectionStatus !== "connected" || scanBusyRef.current) return;
     scanBusyRef.current = true;
+    pollingActiveRef.current = false;
+    pollGenerationRef.current++;
     try {
-    while (nativePollBusyRef.current) {
+    while (nativePollBusyRef.current || webPollBusyRef.current) {
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
     }
 
@@ -1387,36 +1415,6 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Resume live polling
-      if (isLiveStreaming) {
-        pollingActiveRef.current = true;
-        const poll = async () => {
-          const PID_TO_FIELD: Record<string, keyof LiveData> = {
-            "010C": "rpm", "010D": "speed", "0105": "coolantTemp",
-            "0104": "engineLoad", "0111": "throttlePosition", "0142": "batteryVoltage",
-            "010F": "intakeAirTemp", "0106": "fuelTrimShortTerm",
-          };
-          while (pollingActiveRef.current && transportRef.current) {
-            for (const pid of LIVE_POLL_SEQUENCE) {
-              if (!pollingActiveRef.current) break;
-              try {
-                const raw = await transport.sendCommand(pid, 3000);
-                const val = parsePID(pid, raw);
-                if (val !== null) {
-                  const field = PID_TO_FIELD[pid];
-                  if (field) {
-                    const next = { ...liveDataRef.current!, [field]: val };
-                    liveDataRef.current = next;
-                    setLiveData(next);
-                  }
-                }
-              } catch {}
-            }
-          }
-        };
-        poll();
-      }
-
       const finalResults = ecuList.map((ecu) => {
         const isEngine = ecu.address === "01" || ecu.address === "0x12";
         return {
@@ -1453,8 +1451,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     } finally {
       scanBusyRef.current = false;
       setIsSystemScanning(false);
+      if (isLiveStreaming && transportRef.current) startWebLiveLoop();
     }
-  }, [connectionStatus, vehicles, activeVehicleId, isLiveStreaming]);
+  }, [connectionStatus, vehicles, activeVehicleId, isLiveStreaming, startWebLiveLoop]);
 
   const clearAllECUs = useCallback(async () => {
     const cleared = ecuScanResults.map((e) => ({ ...e, dtcs: [], faultCount: 0 }));

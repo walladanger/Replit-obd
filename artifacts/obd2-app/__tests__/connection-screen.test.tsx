@@ -210,7 +210,9 @@ describe("ConnectionScreen — Wi-Fi presets & 'Last used' badge", () => {
   }, 30000);
 
   it("shows the 'Last used' badge for a previously saved host", async () => {
-    (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce("192.168.4.1");
+    (AsyncStorage.getItem as jest.Mock).mockImplementation(async (key: string) =>
+      key === "savedAdapters" ? null : "192.168.4.1"
+    );
     const obd = buildOBDValue();
     mockedUseOBD.mockReturnValue(obd);
 

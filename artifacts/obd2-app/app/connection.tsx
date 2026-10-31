@@ -70,6 +70,9 @@ export default function ConnectionScreen() {
   const [scanned, setScanned] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [wifiHost, setWifiHost] = useState(WIFI_DEFAULT_HOST);
+  const [wifiPort, setWifiPort] = useState(String(WIFI_DEFAULT_PORT));
+  const [savedAdapters, setSavedAdapters] = useState<DiscoveredAdapter[]>([]);
+  const [discoveryAttempt, setDiscoveryAttempt] = useState(0);
   const [savedWifiHost, setSavedWifiHost] = useState<string | null>(null);
   const [showWifiEntry, setShowWifiEntry] = useState(false);
   const [demoStarting, setDemoStarting] = useState(false);
@@ -78,6 +81,9 @@ export default function ConnectionScreen() {
   const [autoFoundHost, setAutoFoundHost] = useState<string | null>(null);
 
   useEffect(() => {
+    AsyncStorage.getItem("savedAdapters").then((value) => {
+      if (value) setSavedAdapters(JSON.parse(value));
+    }).catch(() => setConnectError("Saved adapters could not be loaded."));
     AsyncStorage.getItem(WIFI_HOST_STORAGE_KEY).then((stored) => {
       if (stored) {
         setSavedWifiHost(stored);
@@ -127,7 +133,7 @@ export default function ConnectionScreen() {
   useEffect(() => {
     if (!showWifiEntry) return;
     if (Platform.OS === "web") return;
-    if (savedWifiHost) return;
+    if (savedWifiHost && discoveryAttempt === 0) return;
     const candidates = wifiProbeCandidates(deviceIp, WIFI_HOST_PRESETS);
     if (candidates.length === 0) return;
 
@@ -137,7 +143,7 @@ export default function ConnectionScreen() {
     (async () => {
       try {
         const found = await probeWifiCandidates(candidates, {
-          port: WIFI_DEFAULT_PORT,
+          port: Number(wifiPort) || WIFI_DEFAULT_PORT,
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
@@ -157,7 +163,13 @@ export default function ConnectionScreen() {
       controller.abort();
       setWifiProbing(false);
     };
-  }, [showWifiEntry, deviceIp, savedWifiHost]);
+  }, [showWifiEntry, deviceIp, savedWifiHost, discoveryAttempt, wifiPort]);
+
+  const rememberAdapter = async (adapter: DiscoveredAdapter) => {
+    const next = [adapter, ...savedAdapters.filter((saved) => saved.id !== adapter.id)].slice(0, 10);
+    setSavedAdapters(next);
+    await AsyncStorage.setItem("savedAdapters", JSON.stringify(next));
+  };
 
   const handleStartDemo = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -205,6 +217,7 @@ export default function ConnectionScreen() {
     setConnectError(null);
     try {
       await connect(adapter);
+      await rememberAdapter(adapter);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err: any) {
       setConnectError(err?.message ?? "Connection failed");
@@ -238,12 +251,18 @@ export default function ConnectionScreen() {
 
   const handleConnectWifi = async () => {
     const host = wifiHost.trim() || WIFI_DEFAULT_HOST;
-    const adapter = makeWifiAdapter(host, WIFI_DEFAULT_PORT);
+    const port = Number(wifiPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setConnectError("Enter a port between 1 and 65535.");
+      return;
+    }
+    const adapter = makeWifiAdapter(host, port);
     setShowWifiEntry(false);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setConnectError(null);
     try {
       await connect(adapter);
+      await rememberAdapter(adapter);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await AsyncStorage.setItem(WIFI_HOST_STORAGE_KEY, host);
       setSavedWifiHost(host);
@@ -789,7 +808,21 @@ export default function ConnectionScreen() {
                   placeholderTextColor={colors.mutedForeground}
                   style={[styles.wifiInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.secondary }]}
                 />
-                <Text style={[styles.wifiHint, { color: colors.mutedForeground }]}>Port {WIFI_DEFAULT_PORT} · Connect to your adapter's Wi-Fi first</Text>
+                <Text style={[styles.wifiLabel, { color: colors.foreground }]}>Adapter port</Text>
+                <TextInput
+                  accessibilityLabel="Wi-Fi adapter port"
+                  testID="wifi-port"
+                  value={wifiPort}
+                  onChangeText={setWifiPort}
+                  keyboardType="number-pad"
+                  style={[styles.wifiInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.secondary }]}
+                />
+                {Platform.OS !== "web" && (
+                  <TouchableOpacity disabled={wifiProbing} onPress={() => setDiscoveryAttempt((value) => value + 1)}>
+                    <Text style={[styles.wifiHint, { color: colors.primary }]}>Search network again</Text>
+                  </TouchableOpacity>
+                )}
+                <Text style={[styles.wifiHint, { color: colors.mutedForeground }]}>Connect to your adapter's Wi-Fi first</Text>
                 <TouchableOpacity
                   onPress={handleConnectWifi}
                   style={[styles.wifiConnectBtn, { backgroundColor: colors.primary }]}
@@ -800,6 +833,27 @@ export default function ConnectionScreen() {
             )}
 
             {/* Simulate option as fallback */}
+            {savedAdapters.length > 0 && (
+              <View style={styles.simulateSection}>
+                <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>SAVED ADAPTERS</Text>
+                {savedAdapters.map((adapter) => (
+                  <View key={adapter.id}>
+                    <TouchableOpacity onPress={() => handleConnect(adapter)} style={styles.adapterRow}>
+                      <Text style={{ color: colors.foreground }}>Reconnect: {adapter.name}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity accessibilityLabel={`Forget ${adapter.name}`} onPress={async () => {
+                      const next = savedAdapters.filter((saved) => saved.id !== adapter.id);
+                      try {
+                        await AsyncStorage.setItem("savedAdapters", JSON.stringify(next));
+                        setSavedAdapters(next);
+                      } catch { setConnectError("Could not forget this adapter."); }
+                    }}>
+                      <Text style={{ color: colors.mutedForeground }}>Forget adapter</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            )}
             <View style={[styles.simulateSection, { borderTopColor: colors.border }]}>
               <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>DEVELOPMENT</Text>
               <TouchableOpacity
