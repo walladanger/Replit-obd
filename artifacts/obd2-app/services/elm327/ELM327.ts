@@ -277,24 +277,18 @@ export class ELM327 {
 
   /** Read stored DTCs (mode 03). Returns array of DTC strings like "P0300". */
   async readStoredDTCs(): Promise<string[]> {
-    try {
       const raw = await this.sendCommand("03", 5000);
-      if (/NO\s*DATA|UNABLE|ERROR|\?/i.test(raw)) return [];
+      if (/UNABLE|ERROR|\?/i.test(raw)) throw new ELMError("Stored fault scan failed");
+      if (/NO\s*DATA/i.test(raw)) throw new ELMError("Stored fault scan returned no data");
       return parseDTCResponse(raw);
-    } catch {
-      return [];
-    }
   }
 
   /** Read pending DTCs (mode 07). Returns array of DTC strings. */
   async readPendingDTCs(): Promise<string[]> {
-    try {
       const raw = await this.sendCommand("07", 5000);
-      if (/NO\s*DATA|UNABLE|ERROR|\?/i.test(raw)) return [];
+      if (/UNABLE|ERROR|\?/i.test(raw)) throw new ELMError("Pending fault scan failed");
+      if (/NO\s*DATA/i.test(raw)) throw new ELMError("Pending fault scan returned no data");
       return parseDTCResponse(raw);
-    } catch {
-      return [];
-    }
   }
 
   disconnect(): void {

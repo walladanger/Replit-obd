@@ -167,19 +167,23 @@ export default function FaultsScreen() {
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await scanAllECUs();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    try {
+      await scanAllECUs();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error) {
+      Alert.alert("Scan incomplete", error instanceof Error ? error.message : "The scan failed. Reconnect and try again.");
+    }
   };
 
   const handleClear = () => {
     if (totalFaults === 0) return;
     Alert.alert(
-      "Clear All Fault Codes",
-      "This will erase all stored DTCs across all ECUs. The check engine light will turn off.",
+      "Remove Saved Fault Results",
+      "This only removes results saved in the app. It does not clear codes from the vehicle, repair faults, or turn off the check-engine light.",
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Clear All",
+          text: "Remove Results",
           style: "destructive",
           onPress: async () => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -257,6 +261,7 @@ export default function FaultsScreen() {
           {scanned && totalFaults > 0 && !isSystemScanning && (
             <TouchableOpacity
               onPress={handleClear}
+              accessibilityLabel="Remove saved results only"
               activeOpacity={0.8}
               style={[styles.clearBtn, { backgroundColor: colors.secondary }]}
             >

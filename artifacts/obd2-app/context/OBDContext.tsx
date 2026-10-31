@@ -523,6 +523,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const activeVehicleIdRef = useRef<string | null>(null);
   const transportRef = useRef<OBDTransport | null>(null);
   const pollingActiveRef = useRef(false);
+  const nativePollBusyRef = useRef(false);
+  const scanBusyRef = useRef(false);
+  const pollIntervalRef = useRef(pollIntervalMs);
+  useEffect(() => { pollIntervalRef.current = pollIntervalMs; }, [pollIntervalMs]);
   const elm327Ref = useRef<ELM327 | null>(null);
   const isRealModeRef = useRef(false);
   const latencyIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -993,7 +997,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   /** Poll real OBD PIDs and merge with previous live data (for unsupported PIDs, carry forward). */
   const pollRealLiveData = useCallback(async () => {
     const elm = elm327Ref.current;
-    if (!elm) return;
+    if (!elm || nativePollBusyRef.current || scanBusyRef.current) return;
+    nativePollBusyRef.current = true;
     try {
       const { data: real, rawHex } = await elm.readLiveData();
       const prev = liveDataRef.current;
@@ -1027,6 +1032,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       setRawPidHex(rawHex as Partial<Record<keyof LiveData, string>>);
     } catch {
       // If polling fails, keep previous data
+    } finally {
+      nativePollBusyRef.current = false;
     }
   }, []);
 
@@ -1055,8 +1062,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       };
 
       (async () => {
-        // Seed with a sensible initial value
-        const initial = simulateLiveData(null);
+        // Real readings remain unavailable until the adapter supplies them.
+        const initial = Object.fromEntries(
+          Object.keys(simulateLiveData(null)).map((key) => [key, NaN])
+        ) as unknown as LiveData;
         liveDataRef.current = initial;
         setLiveData(initial);
 
@@ -1083,7 +1092,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
           }
           setRawPidData(cycleRaw);
           // Honour configurable poll interval between cycles
-          await new Promise<void>((r) => setTimeout(r, pollIntervalMs));
+          await new Promise<void>((r) => setTimeout(r, pollIntervalRef.current));
         }
       })();
     } else if (isRealModeRef.current && elm327Ref.current) {
@@ -1102,6 +1111,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   }, [isLiveStreaming, pollRealLiveData, pollIntervalMs]);
 
   const stopLiveStream = useCallback(() => {
+    pollingActiveRef.current = false;
     setIsLiveStreaming(false);
     if (streamIntervalRef.current) {
       clearInterval(streamIntervalRef.current);
@@ -1176,7 +1186,12 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   );
 
   const scanAllECUs = useCallback(async () => {
-    if (connectionStatus !== "connected") return;
+    if (connectionStatus !== "connected" || scanBusyRef.current) return;
+    scanBusyRef.current = true;
+    try {
+    while (nativePollBusyRef.current) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
 
     const activeVeh = vehicles.find((v) => v.id === activeVehicleId);
     const mfr = activeVeh?.manufacturer ?? "generic";
@@ -1202,10 +1217,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       setEcuScanResults([ecmEntry]);
 
       try {
-        const [stored, pending] = await Promise.all([
-          elm327Ref.current.readStoredDTCs(),
-          elm327Ref.current.readPendingDTCs(),
-        ]);
+        const stored = await elm327Ref.current.readStoredDTCs();
+        const pending = await elm327Ref.current.readPendingDTCs();
 
         const storedDTCs: DTC[] = stored.map((code) => ({
           code,
@@ -1241,9 +1254,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         };
         setEcuScanResults([result]);
         await saveEcuResults([result]);
-      } catch {
+      } catch (error) {
         const failed: EcuScanEntry = { ...ecmEntry, status: "not_found" };
         setEcuScanResults([failed]);
+        throw error;
       } finally {
         setIsSystemScanning(false);
       }
@@ -1285,11 +1299,15 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       try {
         const storedResp = await transport.sendCommand("03", 6000);
         storedCodes = parseDTCs(storedResp);
-      } catch {}
+      } catch (error) {
+        throw new Error(`Stored fault scan failed: ${String(error)}`);
+      }
       try {
         const pendingResp = await transport.sendCommand("07", 6000);
         pendingCodes = parseDTCs(pendingResp);
-      } catch {}
+      } catch (error) {
+        throw new Error(`Pending fault scan failed: ${String(error)}`);
+      }
 
       // Map codes to DTC objects and assign to ECM (ECU 01)
       const toDTC = (code: string, isPending: boolean): DTC => ({
@@ -1398,6 +1416,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
       setIsSystemScanning(false);
       await saveEcuResults(fullResults);
+    }
+    } finally {
+      scanBusyRef.current = false;
+      setIsSystemScanning(false);
     }
   }, [connectionStatus, vehicles, activeVehicleId, isLiveStreaming]);
 

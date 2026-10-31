@@ -37,6 +37,7 @@ export function GaugeWidget({
   isLive = false,
   isUnsupported = false,
 }: GaugeWidgetProps) {
+  isUnsupported = isUnsupported || !Number.isFinite(value);
   const colors = useColors();
   const progress = useSharedValue(0);
   const dotOpacity = useSharedValue(1);
