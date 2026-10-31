@@ -24,4 +24,11 @@ describe("diagnostic error integrity", () => {
   it("accepts a genuine empty stored response", async () => {
     await expect(adapter("43 00 00\r>").readStoredDTCs()).resolves.toEqual([]);
   });
+  it("settles an outstanding command when disconnected", async () => {
+    const elm = adapter("43 00 00\r>");
+    const pending = elm.sendCommand("03");
+    elm.disconnect();
+    await expect(pending).rejects.toThrow("disconnected");
+    await expect(elm.sendCommand("03")).rejects.toThrow("disconnected");
+  });
 });

@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Alert } from "react-native";
 import { assessScan, ReportStatus } from "@/services/reportStatus";
+import { clearEngineFaults } from "@/services/clearEngineFaults";
 import React, {
   createContext,
   useCallback,
@@ -175,6 +176,7 @@ interface OBDContextType {
   // Live data
   liveData: LiveData | null;
   rawPidData: Partial<LiveData> | null;
+  sensorUpdatedAt: Partial<Record<keyof LiveData, number>>;
   rawPidHex: Partial<Record<keyof LiveData, string>>;
   isLiveStreaming: boolean;
   startLiveStream: () => void;
@@ -186,7 +188,9 @@ interface OBDContextType {
   ecuScanResults: EcuScanEntry[];
   isSystemScanning: boolean;
   scanAllECUs: () => Promise<void>;
+  cancelScan: () => void;
   clearAllECUs: () => Promise<void>;
+  clearEngineCodes: () => Promise<void>;
 
   // Demo mode — seeds a sample vehicle, connects the simulator, scans, and streams
   startDemo: () => Promise<void>;
@@ -518,6 +522,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [activeVehicleId, setActiveVehicleIdState] = useState<string | null>(null);
   const [liveData, setLiveData] = useState<LiveData | null>(null);
   const [rawPidData, setRawPidData] = useState<Partial<LiveData> | null>(null);
+  const [sensorUpdatedAt, setSensorUpdatedAt] = useState<Partial<Record<keyof LiveData, number>>>({});
   const [rawPidHex, setRawPidHex] = useState<Partial<Record<keyof LiveData, string>>>({});
   const [pollIntervalMs, setPollIntervalMs] = useState<200 | 500 | 1000>(500);
   const [isLiveStreaming, setIsLiveStreaming] = useState(false);
@@ -540,6 +545,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const webPollBusyRef = useRef(false);
   const pollGenerationRef = useRef(0);
   const scanBusyRef = useRef(false);
+  const scanCancelledRef = useRef(false);
+  const scanModeRef = useRef<ConnectionMode | null>(null);
+  const [scanMode, setScanMode] = useState<ConnectionMode | null>(null);
   const pollIntervalRef = useRef(pollIntervalMs);
   useEffect(() => { pollIntervalRef.current = pollIntervalMs; }, [pollIntervalMs]);
   const elm327Ref = useRef<ELM327 | null>(null);
@@ -570,8 +578,15 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       if (aId) {
         activeVehicleIdRef.current = aId;
         setActiveVehicleIdState(aId);
-        const saved = await AsyncStorage.getItem(`ecuScanResults:${aId}`);
-        if (saved) setEcuScanResults(JSON.parse(saved));
+        const saved = await AsyncStorage.getItem(`ecuScanResults:${aId}:real`)
+          ?? await AsyncStorage.getItem(`ecuScanResults:${aId}:simulated`)
+          ?? await AsyncStorage.getItem(`ecuScanResults:${aId}`);
+        if (saved) {
+          const snapshot = JSON.parse(saved);
+          setEcuScanResults(Array.isArray(snapshot) ? snapshot : snapshot.results);
+          scanModeRef.current = snapshot.mode ?? null;
+          setScanMode(snapshot.mode ?? null);
+        }
       }
       if (rData) setReports(JSON.parse(rData));
       if (ecuData) setEcuScanResults(JSON.parse(ecuData));
@@ -586,7 +601,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   };
   const saveEcuResults = async (e: EcuScanEntry[]) => {
     const vehicleId = activeVehicleIdRef.current;
-    if (vehicleId) await AsyncStorage.setItem(`ecuScanResults:${vehicleId}`, JSON.stringify(e));
+    if (vehicleId) await AsyncStorage.setItem(`ecuScanResults:${vehicleId}:${scanModeRef.current ?? "unknown"}`, JSON.stringify({
+      results: e, mode: scanModeRef.current, scannedAt: Date.now(),
+    }));
   };
 
   /** Scan for nearby BLE adapters + always include the Wi-Fi stub option. */
@@ -779,9 +796,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         setIsRealAdapter(true);
         setConnectionMode("real");
         setConnectionStatus("connected");
-        if (adapterOrName.type === "wifi") {
-          startWifiLatencyMonitor();
-        }
+        startWifiLatencyMonitor();
         return;
       } catch (err: any) {
         elm327Ref.current = null;
@@ -990,11 +1005,20 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     liveDataRef.current = null;
     setRawPidData(null);
     setEcuScanResults([]);
+    scanModeRef.current = null;
+    setScanMode(null);
     activeVehicleIdRef.current = id;
     setActiveVehicleIdState(id);
     await AsyncStorage.setItem("activeVehicleId", id);
-    const saved = await AsyncStorage.getItem(`ecuScanResults:${id}`);
-    if (activeVehicleIdRef.current === id && saved) setEcuScanResults(JSON.parse(saved));
+    const saved = await AsyncStorage.getItem(`ecuScanResults:${id}:real`)
+      ?? await AsyncStorage.getItem(`ecuScanResults:${id}:simulated`)
+      ?? await AsyncStorage.getItem(`ecuScanResults:${id}`);
+    if (activeVehicleIdRef.current === id && saved) {
+      const snapshot = JSON.parse(saved);
+      setEcuScanResults(Array.isArray(snapshot) ? snapshot : snapshot.results);
+      scanModeRef.current = snapshot.mode ?? null;
+      setScanMode(snapshot.mode ?? null);
+    }
   }, []);
 
   const addVehicle = useCallback(
@@ -1019,17 +1043,25 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
   const deleteVehicle = useCallback(
     async (id: string) => {
+      if (scanBusyRef.current || (activeVehicleId === id && connectionStatus !== "disconnected")) {
+        Alert.alert("Disconnect first", "Finish the scan and disconnect before deleting the active vehicle.");
+        return;
+      }
       const next = vehicles.filter((x) => x.id !== id);
       setVehicles(next);
       await saveVehicles(next);
       if (activeVehicleId === id) {
+        setEcuScanResults([]);
+        setLiveData(null);
+        liveDataRef.current = null;
+        setRawPidData(null);
         const newActive = next[0]?.id ?? null;
         setActiveVehicleIdState(newActive);
         if (newActive) await AsyncStorage.setItem("activeVehicleId", newActive);
         else await AsyncStorage.removeItem("activeVehicleId");
       }
     },
-    [vehicles, activeVehicleId]
+    [vehicles, activeVehicleId, connectionStatus]
   );
 
   /** Poll real OBD PIDs and merge with previous live data (for unsupported PIDs, carry forward). */
@@ -1039,6 +1071,11 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     nativePollBusyRef.current = true;
     try {
       const { data: real, rawHex } = await elm.readLiveData();
+      if (elm327Ref.current !== elm) return;
+      setSensorUpdatedAt((previous) => ({
+        ...previous,
+        ...Object.fromEntries(Object.keys(real).map((key) => [key, Date.now()])),
+      }));
       const prev = liveDataRef.current;
       const fallback = prev ?? {
         rpm: 0, speed: 0, coolantTemp: 0, throttlePosition: 0,
@@ -1118,6 +1155,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
               if (field) {
                 if (val !== null) {
                   cycleRaw[field] = val;
+                  setSensorUpdatedAt((previous) => ({ ...previous, [field]: Date.now() }));
                   const next: LiveData = { ...liveDataRef.current!, [field]: val };
                   liveDataRef.current = next;
                   setLiveData(next);
@@ -1210,6 +1248,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
       const results: EcuScanEntry[] = [];
       for (const ecu of VAG_ECUS) {
+        if (scanCancelledRef.current || !elm327Ref.current) throw new Error("Scan cancelled. Results are incomplete.");
         setEcuScanResults((prev) =>
           prev.map((e) => (e.address === ecu.address ? { ...e, status: "scanning" } : e))
         );
@@ -1247,6 +1286,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const scanAllECUs = useCallback(async () => {
     if (connectionStatus !== "connected" || scanBusyRef.current) return;
     scanBusyRef.current = true;
+    scanCancelledRef.current = false;
+    scanModeRef.current = isRealModeRef.current || transportRef.current ? "real" : "simulated";
+    setScanMode(scanModeRef.current);
     pollingActiveRef.current = false;
     pollGenerationRef.current++;
     try {
@@ -1280,6 +1322,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       try {
         const stored = await elm327Ref.current.readStoredDTCs();
         const pending = await elm327Ref.current.readPendingDTCs();
+        if (scanCancelledRef.current) throw new Error("Scan cancelled. Results are incomplete.");
 
         const storedDTCs: DTC[] = stored.map((code) => ({
           code,
@@ -1359,12 +1402,14 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       let pendingCodes: string[] = [];
       try {
         const storedResp = await transport.sendCommand("03", 6000);
+        if (!/(?:^|[\r\n :])43[0-9a-f\s]/i.test(storedResp)) throw new Error("No valid stored-code response");
         storedCodes = parseDTCs(storedResp);
       } catch (error) {
         throw new Error(`Stored fault scan failed: ${String(error)}`);
       }
       try {
         const pendingResp = await transport.sendCommand("07", 6000);
+        if (!/(?:^|[\r\n :])47[0-9a-f\s]/i.test(pendingResp)) throw new Error("No valid pending-code response");
         pendingCodes = parseDTCs(pendingResp);
       } catch (error) {
         throw new Error(`Pending fault scan failed: ${String(error)}`);
@@ -1392,6 +1437,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
       // Animate through ECU list — only ECU 01 gets real faults; rest are "not_found"
       for (let i = 0; i < ecuList.length; i++) {
+        if (scanCancelledRef.current) throw new Error("Scan cancelled. Results are incomplete.");
         const addr = ecuList[i].address;
         setEcuScanResults((prev) =>
           prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e))
@@ -1432,6 +1478,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       const fullResults = buildEcuScanResults(manufacturer, liveDataRef.current);
 
       for (let i = 0; i < ecuList.length; i++) {
+        if (scanCancelledRef.current) throw new Error("Scan cancelled. Results are incomplete.");
         const addr = ecuList[i].address;
         setEcuScanResults((prev) =>
           prev.map((e) => (e.address === addr ? { ...e, status: "scanning" } : e))
@@ -1456,10 +1503,12 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   }, [connectionStatus, vehicles, activeVehicleId, isLiveStreaming, startWebLiveLoop]);
 
   const clearAllECUs = useCallback(async () => {
-    const cleared = ecuScanResults.map((e) => ({ ...e, dtcs: [], faultCount: 0 }));
-    setEcuScanResults(cleared);
-    await saveEcuResults(cleared);
-  }, [ecuScanResults]);
+    if (scanBusyRef.current) throw new Error("Wait for the scan to finish.");
+    await saveEcuResults([]);
+    setEcuScanResults([]);
+    scanModeRef.current = null;
+    setScanMode(null);
+  }, []);
 
   /**
    * One-tap demo: seeds a sample VAG vehicle (if the garage is empty), runs the
@@ -1525,6 +1574,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     setConnectionStatus("connected");
 
     // 3. Build & briefly animate a full ECU scan for this manufacturer.
+    scanModeRef.current = "simulated";
+    setScanMode("simulated");
     const fullResults = buildEcuScanResults(manufacturer, liveDataRef.current);
     setIsSystemScanning(true);
     setEcuScanResults(fullResults.map((e) => ({ ...e, status: "pending", faultCount: 0, dtcs: [] })));
@@ -1553,8 +1604,8 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     const allDtcs = ecuScanResults.flatMap((e) => e.dtcs);
     const criticalCount = allDtcs.filter((d) => d.severity === "critical").length;
     const warningCount = allDtcs.filter((d) => d.severity === "warning").length;
-    const overallStatus = assessScan(ecuScanResults);
-    const modeLabel = connectionMode === "real" ? "real adapter" : "simulated";
+    const overallStatus = !scanMode && ecuScanResults.length ? "INCOMPLETE" : assessScan(ecuScanResults);
+    const modeLabel = scanMode === "real" ? "real adapter" : scanMode === "simulated" ? "DEMO — simulated, not vehicle evidence" : "scan source unverified";
 
     const summary = `Vehicle health assessment for ${vehicle.year} ${vehicle.make} ${vehicle.model} [${vehicle.manufacturer}] (VIN: ${vehicle.vin || "N/A"}). Protocol: ${detectedProtocol ?? "Unknown"} (${modeLabel}). Overall status: ${overallStatus}. Scanned ${ecuScanResults.filter((e) => e.status === "found").length} ECUs. Found ${allDtcs.length} fault code(s): ${criticalCount} critical, ${warningCount} warning.${liveData ? ` Engine: ${Math.round(liveData.rpm)} RPM, coolant: ${Math.round(liveData.coolantTemp)}°C, battery: ${liveData.batteryVoltage.toFixed(1)}V.` : ""}`;
 
@@ -1562,7 +1613,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       schema_version: "2.0",
       report_type: "vehicle_health",
       generated_at: new Date().toISOString(),
-      connection_mode: connectionMode,
+      connection_mode: scanMode ?? "unknown",
       vehicle: {
         year: vehicle.year,
         make: vehicle.make,
@@ -1623,9 +1674,38 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
 
     const next = [report, ...reports];
     setReports(next);
-    saveReports(next);
+    void saveReports(next).catch(() => Alert.alert("Report not saved", "Storage failed. Share this report now to keep a copy."));
     return report;
-  }, [activeVehicleId, vehicles, ecuScanResults, liveData, detectedProtocol, reports, connectionMode]);
+  }, [activeVehicleId, vehicles, ecuScanResults, liveData, detectedProtocol, reports, connectionMode, scanMode]);
+
+  const clearEngineCodes = useCallback(async () => {
+    if (scanBusyRef.current) throw new Error("Wait for the current scan to finish.");
+    const commander = elm327Ref.current ?? transportRef.current;
+    if (!commander || connectionStatus !== "connected") throw new Error("Connect a real adapter first.");
+    if ((liveDataRef.current?.speed ?? 0) > 0 || (liveDataRef.current?.rpm ?? 0) > 0) {
+      throw new Error("Stop the vehicle and switch the engine off before clearing codes.");
+    }
+    scanBusyRef.current = true;
+    setIsSystemScanning(true);
+    pollingActiveRef.current = false;
+    pollGenerationRef.current++;
+    try {
+      while (nativePollBusyRef.current || webPollBusyRef.current) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+      if (commander !== (elm327Ref.current ?? transportRef.current)) throw new Error("The adapter disconnected.");
+      await clearEngineFaults(commander, async () => {
+        const before = generateReport();
+        if (!before) throw new Error("Select the connected vehicle before clearing.");
+        await saveReports([before, ...reports]);
+      });
+    } finally {
+      scanBusyRef.current = false;
+      setIsSystemScanning(false);
+      if (isLiveStreaming && transportRef.current) startWebLiveLoop();
+    }
+    await scanAllECUs();
+  }, [connectionStatus, generateReport, reports, scanAllECUs, isLiveStreaming, startWebLiveLoop]);
 
   const deleteReport = useCallback(
     async (id: string) => {
@@ -1663,6 +1743,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         deleteVehicle,
         liveData,
         rawPidData,
+        sensorUpdatedAt,
         rawPidHex,
         isLiveStreaming,
         startLiveStream,
@@ -1672,7 +1753,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         ecuScanResults,
         isSystemScanning,
         scanAllECUs,
+        cancelScan: () => { scanCancelledRef.current = true; },
         clearAllECUs,
+        clearEngineCodes,
         startDemo,
         dtcs,
         isScanning,

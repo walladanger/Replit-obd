@@ -50,6 +50,7 @@ export interface LivePIDResult {
 const SOFT_RESOLVE_QUIET_MS = 600;
 
 export class ELM327 {
+  private closed = false;
   private buffer = "";
   private dataListener: ((chunk: string) => void) | null = null;
   private responseResolve: ((value: string) => void) | null = null;
@@ -116,6 +117,7 @@ export class ELM327 {
   }
 
   async sendCommand(cmd: string, timeoutMs = 3000): Promise<string> {
+    if (this.closed) throw new ELMError("Adapter disconnected");
     if (this.responseResolve) {
       return Promise.reject(new ELMError("Command already in flight"));
     }
@@ -280,6 +282,7 @@ export class ELM327 {
       const raw = await this.sendCommand("03", 5000);
       if (/UNABLE|ERROR|\?/i.test(raw)) throw new ELMError("Stored fault scan failed");
       if (/NO\s*DATA/i.test(raw)) throw new ELMError("Stored fault scan returned no data");
+      if (!/(?:^|[\r\n :])43[0-9a-f\s]/i.test(raw)) throw new ELMError("Malformed stored fault response");
       return parseDTCResponse(raw);
   }
 
@@ -288,16 +291,17 @@ export class ELM327 {
       const raw = await this.sendCommand("07", 5000);
       if (/UNABLE|ERROR|\?/i.test(raw)) throw new ELMError("Pending fault scan failed");
       if (/NO\s*DATA/i.test(raw)) throw new ELMError("Pending fault scan returned no data");
+      if (!/(?:^|[\r\n :])47[0-9a-f\s]/i.test(raw)) throw new ELMError("Malformed pending fault response");
       return parseDTCResponse(raw);
   }
 
   disconnect(): void {
+    this.closed = true;
+    const reject = this.responseReject;
     this.responseResolve = null;
     this.responseReject = null;
-    if (this.responseTimer) {
-      clearTimeout(this.responseTimer);
-      this.responseTimer = null;
-    }
+    this.clearTimers();
+    reject?.(new ELMError("Adapter disconnected"));
     this.transport.disconnect?.();
   }
 }

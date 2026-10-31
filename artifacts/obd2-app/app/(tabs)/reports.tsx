@@ -123,10 +123,14 @@ export default function ReportsScreen() {
 
         {reports.length > 0 ? (
           <View style={styles.reportList}>
-            {reports.map((r) => (
+            {reports.map((r, index) => (
               <ReportCard
                 key={r.id}
                 report={r}
+                previous={reports.slice(index + 1).find((older) =>
+                  older.vehicleId === r.vehicleId &&
+                  (older.aiPayload as { connection_mode?: string }).connection_mode ===
+                  (r.aiPayload as { connection_mode?: string }).connection_mode)}
                 vehicle={vehicles.find((v) => v.id === r.vehicleId)}
                 onDelete={() => deleteReport(r.id)}
               />

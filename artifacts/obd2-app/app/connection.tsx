@@ -424,7 +424,7 @@ export default function ConnectionScreen() {
                 {wifiLatencyMs !== null && (
                   <View style={[styles.qualityBadge, { backgroundColor: latencyQuality(wifiLatencyMs).color + "22" }]}>
                     <MaterialCommunityIcons
-                      name="wifi"
+                      name="signal"
                       size={11}
                       color={latencyQuality(wifiLatencyMs).color}
                     />

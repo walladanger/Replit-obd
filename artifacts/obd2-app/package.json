@@ -73,6 +73,8 @@
   },
   "dependencies": {
     "expo-network": "~8.0.8",
+    "expo-print": "~15.0.8",
+    "expo-sharing": "~14.0.8",
     "react-native-ble-plx": "3.5.1",
     "react-native-tcp-socket": "^6.2.0"
   }

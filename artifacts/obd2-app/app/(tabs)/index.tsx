@@ -1,6 +1,9 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { SessionRecorder } from "@/components/SessionRecorder";
 import {
   Platform,
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -100,11 +103,25 @@ const INTERVAL_OPTIONS: Array<{ label: string; value: 200 | 500 | 1000 }> = [
 
 export default function DashboardScreen() {
   const colors = useColors();
+  const [preferences, setPreferences] = useState<{ imperial: boolean; hidden: string[] }>({ imperial: false, hidden: [] });
+  const [customizing, setCustomizing] = useState(false);
+  useEffect(() => {
+    AsyncStorage.getItem("dashboardPreferences").then((saved) => {
+      if (saved) setPreferences(JSON.parse(saved));
+    }).catch(() => Alert.alert("Settings unavailable", "Dashboard preferences could not be loaded."));
+  }, []);
+  const savePreferences = (next: typeof preferences) => {
+    setPreferences(next);
+    void AsyncStorage.setItem("dashboardPreferences", JSON.stringify(next))
+      .catch(() => Alert.alert("Settings not saved", "Your changes apply now but could not be saved."));
+  };
   const insets = useSafeAreaInsets();
   const {
     connectionStatus,
+    connectionMode,
     liveData,
     rawPidData,
+    sensorUpdatedAt,
     isLiveStreaming,
     isRealAdapter,
     startLiveStream,
@@ -222,6 +239,33 @@ export default function DashboardScreen() {
           </View>
         )}
 
+        <SessionRecorder />
+        <Text style={{ color: colors.mutedForeground, marginVertical: 8 }}>
+          {activeVehicle ? `${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}` : "No vehicle selected"}
+          {" · "}{connectionStatus === "connected" ? connectionMode === "real" ? "REAL ADAPTER" : "DEMO DATA" : "DISCONNECTED"}
+        </Text>
+        <TouchableOpacity onPress={() => setCustomizing(!customizing)}>
+          <Text style={{ color: colors.primary, marginVertical: 12 }}>Customize gauges and units</Text>
+        </TouchableOpacity>
+        {customizing && (
+          <View style={{ gap: 12, marginBottom: 16 }}>
+            <TouchableOpacity onPress={() => savePreferences({ ...preferences, imperial: !preferences.imperial })}>
+              <Text style={{ color: colors.foreground }}>Units: {preferences.imperial ? "mph / °F" : "km/h / °C"} · tap to change</Text>
+            </TouchableOpacity>
+            {[...pids.left, ...pids.right, ...pids.bottom].map((pid) => (
+              <TouchableOpacity key={pid.key} accessibilityRole="checkbox"
+                accessibilityState={{ checked: !preferences.hidden.includes(pid.key) }}
+                onPress={() => savePreferences({
+                  ...preferences,
+                  hidden: preferences.hidden.includes(pid.key)
+                    ? preferences.hidden.filter((key) => key !== pid.key)
+                    : [...preferences.hidden, pid.key],
+                })}>
+                <Text style={{ color: colors.foreground }}>{preferences.hidden.includes(pid.key) ? "Show" : "Hide"} {pid.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
         {liveData ? (
           <>
             {/* Hero RPM gauge */}
@@ -236,11 +280,13 @@ export default function DashboardScreen() {
               size="large"
               isLive={isRealAdapter}
               isUnsupported={isUnsupported("rpm")}
+              updatedAt={sensorUpdatedAt?.rpm}
+              imperial={preferences.imperial}
             />
 
             <View style={styles.grid}>
               <View style={styles.col}>
-                {pids.left.map((p) => (
+                {pids.left.filter((p) => !preferences.hidden.includes(p.key)).map((p) => (
                   <GaugeWidget
                     key={p.key}
                     label={p.label}
@@ -253,11 +299,13 @@ export default function DashboardScreen() {
                     decimalPlaces={p.dec ?? 0}
                     isLive={isRealAdapter}
                     isUnsupported={isUnsupported(p.key)}
+                    updatedAt={sensorUpdatedAt?.[p.key]}
+                    imperial={preferences.imperial}
                   />
                 ))}
               </View>
               <View style={styles.col}>
-                {pids.right.map((p) => (
+                {pids.right.filter((p) => !preferences.hidden.includes(p.key)).map((p) => (
                   <GaugeWidget
                     key={p.key}
                     label={p.label}
@@ -270,13 +318,15 @@ export default function DashboardScreen() {
                     decimalPlaces={p.dec ?? 0}
                     isLive={isRealAdapter}
                     isUnsupported={isUnsupported(p.key)}
+                    updatedAt={sensorUpdatedAt?.[p.key]}
+                    imperial={preferences.imperial}
                   />
                 ))}
               </View>
             </View>
 
             <View style={styles.row}>
-              {pids.bottom.map((p) => (
+              {pids.bottom.filter((p) => !preferences.hidden.includes(p.key)).map((p) => (
                 <View key={p.key} style={{ flex: 1 }}>
                   <GaugeWidget
                     label={p.label}
@@ -289,6 +339,8 @@ export default function DashboardScreen() {
                     decimalPlaces={p.dec ?? 0}
                     isLive={isRealAdapter}
                     isUnsupported={isUnsupported(p.key)}
+                    updatedAt={sensorUpdatedAt?.[p.key]}
+                    imperial={preferences.imperial}
                   />
                 </View>
               ))}
@@ -307,6 +359,8 @@ export default function DashboardScreen() {
                     warningThreshold={60}
                     isLive={isRealAdapter}
                     isUnsupported={isUnsupported("intakeAirTemp")}
+                    updatedAt={sensorUpdatedAt?.intakeAirTemp}
+                    imperial={preferences.imperial}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -320,6 +374,8 @@ export default function DashboardScreen() {
                     criticalThreshold={155}
                     isLive={isRealAdapter}
                     isUnsupported={isUnsupported("oilTemp")}
+                    updatedAt={sensorUpdatedAt?.oilTemp}
+                    imperial={preferences.imperial}
                   />
                 </View>
               </View>
@@ -329,6 +385,15 @@ export default function DashboardScreen() {
           <View style={styles.empty}>
             <MaterialCommunityIcons name="car-connected" size={52} color={colors.border} />
             <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No Live Data</Text>
+            <TouchableOpacity onPress={() => router.push("/vehicles")}>
+              <Text style={{ color: colors.primary, marginVertical: 8 }}>1. Select your vehicle in the Garage</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => router.push("/connection")}>
+              <Text style={{ color: colors.primary, marginVertical: 8 }}>2. Connect a compatible adapter</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => router.push("/faults")}>
+              <Text style={{ color: colors.primary, marginVertical: 8 }}>3. Scan for fault codes</Text>
+            </TouchableOpacity>
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
               {connectionStatus === "connected"
                 ? "Tap Start Live Data to begin streaming sensor values"

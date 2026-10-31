@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -22,6 +22,8 @@ interface GaugeWidgetProps {
   size?: "small" | "large";
   isLive?: boolean;
   isUnsupported?: boolean;
+  updatedAt?: number;
+  imperial?: boolean;
 }
 
 export function GaugeWidget({
@@ -36,8 +38,27 @@ export function GaugeWidget({
   size = "small",
   isLive = false,
   isUnsupported = false,
+  updatedAt,
+  imperial = false,
 }: GaugeWidgetProps) {
+  if (imperial && (unit === "°C" || unit === "km/h")) {
+    const convert = (number: number) => unit === "°C" ? number * 9 / 5 + 32 : number / 1.609344;
+    value = convert(value);
+    min = convert(min);
+    max = convert(max);
+    if (warningThreshold !== undefined) warningThreshold = convert(warningThreshold);
+    if (criticalThreshold !== undefined) criticalThreshold = convert(criticalThreshold);
+    unit = unit === "°C" ? "°F" : "mph";
+  }
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!isLive) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isLive]);
+  const stale = isLive && !!updatedAt && now - updatedAt > 15000;
   isUnsupported = isUnsupported || !Number.isFinite(value);
+  isUnsupported = isUnsupported || stale;
   const colors = useColors();
   const progress = useSharedValue(0);
   const dotOpacity = useSharedValue(1);
@@ -119,7 +140,7 @@ export function GaugeWidget({
         )}
         {isUnsupported && (
           <View style={[styles.naBadge, { backgroundColor: colors.secondary }]}>
-            <Text style={[styles.naBadgeText, { color: colors.mutedForeground }]}>N/A</Text>
+            <Text style={[styles.naBadgeText, { color: colors.mutedForeground }]}>{stale ? "STALE" : "NO DATA"}</Text>
           </View>
         )}
       </View>

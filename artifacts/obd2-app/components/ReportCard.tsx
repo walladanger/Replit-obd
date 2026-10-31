@@ -1,5 +1,8 @@
-import React from "react";
-import { Alert, Share, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { useState } from "react";
+import { Alert, Platform, Share, StyleSheet, Switch, Text, TouchableOpacity, View } from "react-native";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
+import { reportHtml, shareableReport } from "@/services/reportExport";
 import { MaterialCommunityIcons, Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useColors } from "@/hooks/useColors";
@@ -9,10 +12,14 @@ interface ReportCardProps {
   report: HealthReport;
   vehicle?: Vehicle;
   onDelete: () => void;
+  previous?: HealthReport;
 }
 
-export function ReportCard({ report, vehicle, onDelete }: ReportCardProps) {
+export function ReportCard({ report, vehicle, onDelete, previous }: ReportCardProps) {
   const colors = useColors();
+  const [expanded, setExpanded] = useState(false);
+  const [redactVin, setRedactVin] = useState(true);
+  const [exporting, setExporting] = useState(false);
 
   const criticalCount = report.dtcs.filter((d) => d.severity === "critical").length;
   const warningCount = report.dtcs.filter((d) => d.severity === "warning").length;
@@ -37,11 +44,26 @@ export function ReportCard({ report, vehicle, onDelete }: ReportCardProps) {
 
   const handleShare = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const payload = JSON.stringify(report.aiPayload, null, 2);
-    const content = `OBD2 Health Report\n${"=".repeat(40)}\n\n${report.summary}\n\n--- AI Agent Payload ---\n\n${payload}`;
+    const content = shareableReport(report, redactVin).summary;
     try {
       await Share.share({ message: content, title: "Vehicle Health Report" });
-    } catch {}
+    } catch { Alert.alert("Sharing failed", "Your report is still saved. Please try again."); }
+  };
+
+  const exportPdf = async () => {
+    setExporting(true);
+    try {
+      const html = reportHtml(shareableReport(report, redactVin));
+      if (Platform.OS === "web") {
+        await Print.printAsync({ html });
+      } else {
+        if (!await Sharing.isAvailableAsync()) throw new Error("File sharing is unavailable on this device.");
+        const file = await Print.printToFileAsync({ html });
+        await Sharing.shareAsync(file.uri, { mimeType: "application/pdf", UTI: ".pdf" });
+      }
+    } catch (error) {
+      Alert.alert("PDF export failed", error instanceof Error ? error.message : "Please try again.");
+    } finally { setExporting(false); }
   };
 
   const handleDelete = () => {
@@ -77,9 +99,42 @@ export function ReportCard({ report, vehicle, onDelete }: ReportCardProps) {
         </View>
       </View>
 
-      <Text style={[styles.summary, { color: colors.secondaryForeground }]} numberOfLines={3}>
+      <Text style={[styles.summary, { color: colors.secondaryForeground }]} numberOfLines={expanded ? undefined : 3}>
         {report.summary}
       </Text>
+      <TouchableOpacity accessibilityRole="button" onPress={() => setExpanded(!expanded)}>
+        <Text style={{ color: colors.primary }}>{expanded ? "Hide details" : "View report details"}</Text>
+      </TouchableOpacity>
+      {expanded && report.dtcs.map((fault, index) => (
+        <Text key={`${fault.code}-${index}`} style={{ color: colors.foreground }}>
+          {fault.code} · {fault.ecuName ?? "Engine"} · {fault.description}
+        </Text>
+      ))}
+      {expanded && previous && (
+        <Text style={{ color: colors.mutedForeground }}>
+          {report.dtcs.filter((fault) => !previous.dtcs.some((old) => old.code === fault.code && old.ecuAddress === fault.ecuAddress)).length} new codes ·{" "}
+          {report.dtcs.filter((fault) => previous.dtcs.some((old) => old.code === fault.code && old.ecuAddress === fault.ecuAddress)).length} persistent codes
+          {report.status === "NO FAULTS DETECTED" || report.status === "FAULTS DETECTED"
+            ? ` · ${previous.dtcs.filter((old) => !report.dtcs.some((fault) => old.code === fault.code && old.ecuAddress === fault.ecuAddress)).length} previously recorded codes not detected in this scan`
+            : " · incomplete coverage; resolution cannot be established"}
+        </Text>
+      )}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Switch accessibilityLabel="Hide VIN when sharing" value={redactVin} onValueChange={setRedactVin} />
+        <Text style={{ color: colors.foreground }}>Hide VIN when sharing</Text>
+      </View>
+      <View style={styles.actions}>
+        <TouchableOpacity disabled={exporting} onPress={exportPdf}>
+          <Text style={{ color: colors.primary }}>{exporting ? "Preparing PDF…" : "Export PDF"}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={async () => {
+          try {
+            await Share.share({ message: JSON.stringify(shareableReport(report, redactVin).aiPayload, null, 2), title: "Diagnostic JSON" });
+          } catch { Alert.alert("Sharing failed", "The JSON could not be shared."); }
+        }}>
+          <Text style={{ color: colors.primary }}>Share JSON</Text>
+        </TouchableOpacity>
+      </View>
 
       <View style={styles.stats}>
         <View style={styles.stat}>

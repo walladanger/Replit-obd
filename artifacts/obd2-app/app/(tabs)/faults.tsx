@@ -148,7 +148,8 @@ function EcuRow({
 export default function FaultsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { ecuScanResults, isSystemScanning, scanAllECUs, clearAllECUs, connectionStatus, vehicles, activeVehicleId } = useOBD();
+  const { ecuScanResults, isSystemScanning, scanAllECUs, cancelScan, clearAllECUs, clearEngineCodes, connectionMode, connectionStatus, vehicles, activeVehicleId } = useOBD();
+  const [clearing, setClearing] = useState(false);
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const [selectedEcu, setSelectedEcu] = useState<EcuScanEntry | null>(null);
 
@@ -236,6 +237,37 @@ export default function FaultsScreen() {
       )}
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {isSystemScanning && !clearing && (
+          <TouchableOpacity onPress={cancelScan}>
+            <Text style={{ color: colors.primary, marginBottom: 12 }}>Cancel scan after current response</Text>
+          </TouchableOpacity>
+        )}
+        {connectionMode === "real" && connectionStatus === "connected" && (
+          <TouchableOpacity disabled={isSystemScanning || clearing} onPress={() => Alert.alert(
+            "Clear engine fault codes?",
+            "This sends OBD-II Mode 04 to the vehicle. It may erase stored engine faults and freeze-frame evidence and reset emissions readiness. It does not repair faults or clear every control module. A report is saved first. Only proceed while parked with the engine off and ignition on.",
+            [
+              { text: "Cancel", style: "cancel" },
+              { text: "Clear engine codes", style: "destructive", onPress: async () => {
+                setClearing(true);
+                try {
+                  await clearEngineCodes();
+                  Alert.alert("Clear request acknowledged", "The engine ECU acknowledged the request and a rescan completed. Review the results; faults can return.");
+                } catch (error) {
+                  Alert.alert("Clearing not verified", error instanceof Error ? error.message : "Reconnect and rescan before drawing conclusions.");
+                } finally { setClearing(false); }
+              } },
+            ],
+          )}>
+            <Text style={{ color: colors.destructive, marginBottom: 12 }}>{clearing ? "Clearing and rescanning…" : "Clear engine codes on vehicle"}</Text>
+          </TouchableOpacity>
+        )}
+        <Text style={{ color: colors.mutedForeground, marginBottom: 12 }}>
+          {manufacturer === "VAG" && Platform.OS !== "web"
+            ? "Coverage: supported VAG CAN/UDS modules. Older or unsupported modules may not respond."
+            : "Coverage: generic engine OBD-II only. ABS, airbags, body modules and manufacturer-specific BMW diagnostics are not supported by this connection."}
+          {"\n"}BLE adapters only; Bluetooth Classic/SPP is not supported. Wi-Fi requires the native app.
+        </Text>
         {/* Action row */}
         <View style={styles.actionRow}>
           <TouchableOpacity
