@@ -4,8 +4,9 @@ import { decodeDTC } from "../services/elm327/OBDPids";
  * Real VAG (Volkswagen / Audi / Skoda / SEAT) protocol reader for a generic
  * ELM327 adapter.
  *
- * Modern VAG vehicles (≈2004+) expose every control module on an ISO 15765-4
- * CAN bus and answer UDS (ISO 14229) requests. Unlike legislated OBD-II — which
+ * Some VAG control modules support UDS over ISO 15765-4 CAN; coverage depends
+ * on platform, module and adapter. KWP/TP2.0 modules are not supported here.
+ * Unlike legislated OBD-II — which
  * only reaches the engine ECU on the broadcast IDs 7DF / 7E0 — talking to an
  * individual VAG module (ABS, airbag, gateway, …) means:
  *
@@ -253,9 +254,10 @@ export class VagProtocolError extends Error {
 
 export interface VagModuleScan {
   address: string;
-  /** True if the module answered any UDS request. */
+  /** True only when a complete, positive DTC response was decoded. */
   responded: boolean;
   dtcs: VagDtc[];
+  error?: string;
 }
 
 /**
@@ -266,16 +268,21 @@ export interface VagModuleScan {
 export class VagProtocol {
   constructor(private readonly cmd: RawCommander) {}
 
+  private async setup(command: string): Promise<void> {
+    const reply = await this.cmd.sendCommand(command);
+    if (!reply.replace(/>/g, "").split(/[\r\n]+/).some((line) => line.trim() === "OK")) {
+      throw new VagProtocolError(`Adapter rejected ${command}; extended module scanning is unavailable`);
+    }
+  }
+
   /**
    * Put the adapter into CAN mode with auto-formatting on so it handles ISO-TP
    * segmentation and flow control. Idempotent — safe to call again.
    */
   async configure(): Promise<void> {
-    await this.cmd.sendCommand("ATSP6"); // ISO 15765-4 CAN, 11-bit / 500 kbit
-    await this.cmd.sendCommand("ATCAF1"); // CAN auto-formatting (ISO-TP) on
-    await this.cmd.sendCommand("ATE0"); // echo off
-    await this.cmd.sendCommand("ATS0"); // no spaces in responses
-    await this.cmd.sendCommand("ATH0"); // headers off
+    for (const command of ["ATSP6", "ATCAF1", "ATE0", "ATS0", "ATH0"]) {
+      await this.setup(command);
+    }
   }
 
   /** Point the adapter at a single module's request/response CAN IDs. */
@@ -284,8 +291,8 @@ export class VagProtocol {
     if (!ids) {
       throw new VagProtocolError(`No CAN mapping for VAG module "${address}"`);
     }
-    await this.cmd.sendCommand("ATSH" + hx(ids.request, 3));
-    await this.cmd.sendCommand("ATCRA" + hx(ids.response, 3));
+    await this.setup("ATSH" + hx(ids.request, 3));
+    await this.setup("ATCRA" + hx(ids.response, 3));
     return ids;
   }
 
@@ -312,8 +319,8 @@ export class VagProtocol {
    * response.
    */
   async readModuleDtcs(address: string, statusMask = 0xff): Promise<VagDtc[]> {
-    await this.targetModule(address);
     try {
+      await this.targetModule(address);
       const bytes = await this.request(buildReadDtcCommand(statusMask));
       const negative = parseNegativeResponse(bytes);
       if (negative) {
@@ -322,16 +329,24 @@ export class VagProtocol {
         if (negative.nrc === 0x78) {
           const retry = await this.request(buildReadDtcCommand(statusMask));
           const retryNeg = parseNegativeResponse(retry);
-          if (!retryNeg) return parseUdsDtcResponse(retry);
+          if (!retryNeg) return this.decodeCompleteDtcs(retry);
         }
         throw new VagProtocolError(
           `Module ${address} rejected DTC read: ${negative.name}`
         );
       }
-      return parseUdsDtcResponse(bytes);
+      return this.decodeCompleteDtcs(bytes);
     } finally {
       await this.resetTargeting();
     }
+  }
+
+  private decodeCompleteDtcs(bytes: number[]): VagDtc[] {
+    if (bytes.length < 3 || bytes[0] !== 0x59 || bytes[1] !== 0x02 ||
+        (bytes.length - 3) % 4 !== 0) {
+      throw new VagProtocolError("No complete UDS DTC reply; module may be unavailable or use an unsupported protocol");
+    }
+    return parseUdsDtcResponse(bytes);
   }
 
   /**
@@ -341,20 +356,11 @@ export class VagProtocol {
    */
   async scanModule(address: string, statusMask = 0xff): Promise<VagModuleScan> {
     try {
-      const bytes = await (async () => {
-        await this.targetModule(address);
-        try {
-          return await this.request(buildReadDtcCommand(statusMask));
-        } finally {
-          await this.resetTargeting();
-        }
-      })();
-      if (bytes.length === 0 || parseNegativeResponse(bytes)) {
-        return { address, responded: bytes.length > 0, dtcs: [] };
-      }
-      return { address, responded: true, dtcs: parseUdsDtcResponse(bytes) };
-    } catch {
-      return { address, responded: false, dtcs: [] };
+      const dtcs = await this.readModuleDtcs(address, statusMask);
+      return { address, responded: true, dtcs };
+    } catch (error) {
+      return { address, responded: false, dtcs: [],
+        error: error instanceof Error ? error.message : "Module read failed" };
     }
   }
 

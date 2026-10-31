@@ -121,8 +121,13 @@ function EcuRow({
           </View>
         </View>
         <Text style={[styles.ecuFullName, { color: colors.mutedForeground }]} numberOfLines={1}>
-          {isScanning ? "Querying..." : isNotFound ? "Not responding" : ecu.name}
+          {isScanning ? "Querying..." : isNotFound ? (ecu.scanError ? "Read incomplete" : "Not responding") : ecu.name}
         </Text>
+        {ecu.scanError && (
+          <Text style={[styles.ecuFullName, { color: colors.mutedForeground }]}>
+            {ecu.scanError}
+          </Text>
+        )}
       </View>
 
       {/* Status indicator */}

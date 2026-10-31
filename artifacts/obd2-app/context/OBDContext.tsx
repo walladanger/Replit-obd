@@ -101,6 +101,7 @@ export interface EcuScanEntry {
   shortName: string;
   system: string;
   status: "pending" | "scanning" | "found" | "not_found";
+  scanError?: string;
   faultCount: number;
   dtcs: DTC[];
   info: EcuInfo;
@@ -1246,13 +1247,13 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       const vag = new VagProtocol(commander);
       try {
         await vag.configure();
-      } catch {
+      } catch (error) {
         // Adapter couldn't switch to CAN mode — mark everything not_found.
         const failed = initial.map((e) => ({ ...e, status: "not_found" as const }));
         setEcuScanResults(failed);
         await saveEcuResults(failed);
         setIsSystemScanning(false);
-        return;
+        throw error;
       }
 
       const results: EcuScanEntry[] = [];
@@ -1278,6 +1279,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         const entry: EcuScanEntry = {
           ...ecu,
           status: scan.responded ? "found" : "not_found",
+          scanError: scan.error,
           faultCount: dtcs.length,
           dtcs,
           info: unreadEcuInfo(),

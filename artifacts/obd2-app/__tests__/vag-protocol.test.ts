@@ -157,6 +157,31 @@ class FakeAdapter implements RawCommander {
 }
 
 describe("VagProtocol", () => {
+  it.each(["7F1911", "7F1933", "5902FF01", "620190", "NO DATA"])(
+    "does not report rejected or incomplete reply %s as a clean module",
+    async (reply) => {
+      const fake = new FakeAdapter({ "1902FF": reply });
+      const result = await new VagProtocol(fake).scanModule("03");
+      expect(result).toMatchObject({ responded: false, dtcs: [] });
+      expect(result.error).toBeTruthy();
+      expect(fake.sent.slice(-2)).toEqual(["ATSH7DF", "ATCRA"]);
+    }
+  );
+
+  it("rejects unsupported clone setup commands", async () => {
+    const fake = new FakeAdapter({ ATCAF1: "?" });
+    await expect(new VagProtocol(fake).configure()).rejects.toThrow("ATCAF1");
+    expect(fake.sent).not.toContain("1902FF");
+  });
+
+  it("restores targeting after a receive-filter setup rejection", async () => {
+    const fake = new FakeAdapter({ ATCRA77D: "?" });
+    const result = await new VagProtocol(fake).scanModule("03");
+    expect(result.responded).toBe(false);
+    expect(fake.sent).not.toContain("1902FF");
+    expect(fake.sent.slice(-2)).toEqual(["ATSH7DF", "ATCRA"]);
+  });
+
   it("configures the adapter for CAN with auto-formatting", async () => {
     const fake = new FakeAdapter({});
     const vag = new VagProtocol(fake);
@@ -210,7 +235,8 @@ describe("VagProtocol", () => {
     const fake = new FakeAdapter({ "1902FF": "NO DATA\r>" });
     const vag = new VagProtocol(fake);
     const result = await vag.scanModule("15");
-    expect(result).toEqual({ address: "15", responded: false, dtcs: [] });
+    expect(result).toMatchObject({ address: "15", responded: false, dtcs: [] });
+    expect(result.error).toBeTruthy();
   });
 
   it("scanModule reports a present, fault-free module as responded", async () => {

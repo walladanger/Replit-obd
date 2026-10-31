@@ -3,3 +3,4 @@
 - [ELM327 BLE write-mode handshake](elm327-ble-write-mode.md) — single-char HM-10/FFE0 clones answer in only one GATT write mode; ATZ handshake must adapt mode at runtime + reject prompt-only flush echoes.
 - [expo-network IP/subnet suggestion](expo-network-ip-suggestion.md) — expo-network exposes no gateway/subnet API; infer the Wi-Fi adapter's /24 from the device's own IP.
 - [Milestone delivery](milestone-delivery.md) — commit and push each verified improvement milestone.
+- [Manufacturer priority](manufacturer-priority.md) — prioritize Audi support before BMW.
