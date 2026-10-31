@@ -17,13 +17,13 @@ export function ReportCard({ report, vehicle, onDelete }: ReportCardProps) {
   const criticalCount = report.dtcs.filter((d) => d.severity === "critical").length;
   const warningCount = report.dtcs.filter((d) => d.severity === "warning").length;
 
-  const overallStatus =
-    criticalCount > 0 ? "CRITICAL" : warningCount > 0 ? "WARNING" : "HEALTHY";
+  const overallStatus = report.status ?? "UNVERIFIED";
+  vehicle = report.vehicleSnapshot ?? vehicle;
 
   const statusColor =
-    overallStatus === "CRITICAL"
+    criticalCount > 0
       ? colors.destructive
-      : overallStatus === "WARNING"
+      : overallStatus !== "NO FAULTS DETECTED"
       ? colors.warning
       : colors.success;
 
