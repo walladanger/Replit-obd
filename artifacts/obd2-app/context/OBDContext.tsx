@@ -156,6 +156,7 @@ interface OBDContextType {
   connectionMode: ConnectionMode;
   // Wi-Fi connection quality — round-trip ms of an ATI ping (null when not a live Wi-Fi link)
   wifiLatencyMs: number | null;
+  connectionWarning: string | null;
 
   // Adapter discovery
   discoveredAdapters: DiscoveredAdapter[];
@@ -534,6 +535,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [bluetoothPermission, setBluetoothPermission] = useState<BluetoothPermission>("unknown");
   const [bluetoothPermissionMessage, setBluetoothPermissionMessage] = useState<string | null>(null);
   const [wifiLatencyMs, setWifiLatencyMs] = useState<number | null>(null);
+  const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
 
   const liveDataRef = useRef<LiveData | null>(null);
   const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -741,8 +743,10 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     try {
       const ms = await elm.ping();
       setWifiLatencyMs(ms);
+      setConnectionWarning(null);
     } catch {
       setWifiLatencyMs(null);
+      setConnectionWarning("The adapter stopped answering. Check its power and connection before trusting readings.");
     } finally {
       nativePollBusyRef.current = false;
     }
@@ -768,6 +772,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const connect = useCallback(async (adapterOrName: DiscoveredAdapter | string) => {
+    setConnectionWarning(null);
     setConnectionStatus("connecting");
     setDetectedProtocol(null);
     stopWifiLatencyMonitor();
@@ -1072,6 +1077,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
     try {
       const { data: real, rawHex } = await elm.readLiveData();
       if (elm327Ref.current !== elm) return;
+      setConnectionWarning(Object.keys(real).length ? null : "No sensors answered. Check the ignition and adapter connection.");
       setSensorUpdatedAt((previous) => ({
         ...previous,
         ...Object.fromEntries(Object.keys(real).map((key) => [key, Date.now()])),
@@ -1107,6 +1113,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
       setRawPidHex(rawHex as Partial<Record<keyof LiveData, string>>);
     } catch {
       // If polling fails, keep previous data
+      setConnectionWarning("Live data could not be refreshed. Readings may be stale.");
     } finally {
       nativePollBusyRef.current = false;
     }
@@ -1154,6 +1161,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
               const field = PID_TO_FIELD[pid];
               if (field) {
                 if (val !== null) {
+                  setConnectionWarning(null);
                   cycleRaw[field] = val;
                   setSensorUpdatedAt((previous) => ({ ...previous, [field]: Date.now() }));
                   const next: LiveData = { ...liveDataRef.current!, [field]: val };
@@ -1164,6 +1172,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
               }
             } catch {
               // Timeout or BLE error — keep polling other PIDs
+              setConnectionWarning("An adapter request failed. Check the connection; stale readings are marked.");
             } finally {
               webPollBusyRef.current = false;
             }
@@ -1729,6 +1738,7 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
         disconnect,
         connectionMode,
         wifiLatencyMs,
+        connectionWarning,
         discoveredAdapters,
         isAdapterScanning,
         scanForAdapters,

@@ -119,6 +119,7 @@ export default function DashboardScreen() {
   const {
     connectionStatus,
     connectionMode,
+    connectionWarning,
     liveData,
     rawPidData,
     sensorUpdatedAt,
@@ -240,6 +241,9 @@ export default function DashboardScreen() {
         )}
 
         <SessionRecorder />
+        {connectionStatus === "connected" && connectionWarning && (
+          <Text accessibilityRole="alert" style={{ color: colors.warning, marginVertical: 12 }}>{connectionWarning}</Text>
+        )}
         <Text style={{ color: colors.mutedForeground, marginVertical: 8 }}>
           {activeVehicle ? `${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}` : "No vehicle selected"}
           {" · "}{connectionStatus === "connected" ? connectionMode === "real" ? "REAL ADAPTER" : "DEMO DATA" : "DISCONNECTED"}

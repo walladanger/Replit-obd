@@ -54,6 +54,7 @@ export default function ConnectionScreen() {
     disconnect,
     connectionMode,
     wifiLatencyMs,
+    connectionWarning,
     discoveredAdapters,
     isAdapterScanning,
     scanForAdapters,
@@ -413,6 +414,9 @@ export default function ConnectionScreen() {
                 ? "Tap Connect to pair your BLE OBD adapter"
                 : "Use Chrome for real BLE · or run a simulation below"}
             </Text>
+            {connectionWarning && isConnected && (
+              <Text accessibilityRole="alert" style={{ color: colors.warning }}>{connectionWarning}</Text>
+            )}
             {connectionStatus === "connected" && (
               <View style={styles.badgeRow}>
                 <View style={[styles.modeBadge, { backgroundColor: connectionMode === "real" ? colors.success + "22" : colors.warning + "22" }]}>
