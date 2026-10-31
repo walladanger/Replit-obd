@@ -4,11 +4,13 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Polyline } from "react-native-svg";
 import { useOBD } from "@/context/OBDContext";
 import { useColors } from "@/hooks/useColors";
+import { useSettings } from "@/context/SettingsContext";
 
 type Sample = { time: number; rpm: number | null; speed: number | null; coolant: number | null };
 type Session = { id: string; started: number; mode: string; samples: Sample[] };
 
 export function SessionRecorder() {
+  const { settings } = useSettings();
   const colors = useColors();
   const { activeVehicleId, connectionMode, liveData, rawPidData, isLiveStreaming, sensorUpdatedAt } = useOBD();
   const key = `recordings:${activeVehicleId}:${connectionMode}`;
@@ -80,7 +82,7 @@ export function SessionRecorder() {
     const value = (field: "rpm" | "speed" | "coolantTemp") => {
       const number = liveData?.[field];
       if (connectionMode === "real" &&
-          (rawPidData?.[field] === undefined || now - (sensorUpdatedAt[field] ?? 0) > 15000)) return null;
+          (rawPidData?.[field] === undefined || now - (sensorUpdatedAt[field] ?? 0) > settings.staleAfterMs)) return null;
       return typeof number === "number" && Number.isFinite(number) ? number : null;
     };
     samples.push({ time: now, rpm: value("rpm"), speed: value("speed"), coolant: value("coolantTemp") });
@@ -89,7 +91,7 @@ export function SessionRecorder() {
       void save();
       Alert.alert("Recording limit reached", "Recording stopped at 1,800 samples.");
     }
-  }, [recording, liveData, isLiveStreaming]);
+  }, [recording, liveData, isLiveStreaming, settings.staleAfterMs]);
 
   if (!activeVehicleId) return null;
   return (

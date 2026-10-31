@@ -9,6 +9,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useColors } from "@/hooks/useColors";
+import { useSettings } from "@/context/SettingsContext";
 
 interface GaugeWidgetProps {
   label: string;
@@ -41,6 +42,7 @@ export function GaugeWidget({
   updatedAt,
   imperial = false,
 }: GaugeWidgetProps) {
+  const { settings } = useSettings();
   if (imperial && (unit === "°C" || unit === "km/h")) {
     const convert = (number: number) => unit === "°C" ? number * 9 / 5 + 32 : number / 1.609344;
     value = convert(value);
@@ -56,7 +58,7 @@ export function GaugeWidget({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isLive]);
-  const stale = isLive && !!updatedAt && now - updatedAt > 15000;
+  const stale = isLive && !!updatedAt && now - updatedAt > settings.staleAfterMs;
   isUnsupported = isUnsupported || !Number.isFinite(value);
   isUnsupported = isUnsupported || stale;
   const colors = useColors();
@@ -66,11 +68,11 @@ export function GaugeWidget({
   const pct = isUnsupported ? 0 : Math.max(0, Math.min(1, (value - min) / (max - min)));
 
   useEffect(() => {
-    progress.value = withSpring(pct, { damping: 15, stiffness: 100 });
-  }, [pct]);
+    progress.value = settings.reduceGaugeMotion ? pct : withSpring(pct, { damping: 15, stiffness: 100 });
+  }, [pct, settings.reduceGaugeMotion]);
 
   useEffect(() => {
-    if (isLive && !isUnsupported) {
+    if (isLive && !isUnsupported && !settings.reduceGaugeMotion) {
       dotOpacity.value = withRepeat(
         withSequence(
           withTiming(0.2, { duration: 700 }),
@@ -80,9 +82,9 @@ export function GaugeWidget({
         false,
       );
     } else {
-      dotOpacity.value = withTiming(1, { duration: 200 });
+      dotOpacity.value = settings.reduceGaugeMotion ? 1 : withTiming(1, { duration: 200 });
     }
-  }, [isLive, isUnsupported]);
+  }, [isLive, isUnsupported, settings.reduceGaugeMotion]);
 
   const barStyle = useAnimatedStyle(() => ({
     width: `${progress.value * 100}%`,

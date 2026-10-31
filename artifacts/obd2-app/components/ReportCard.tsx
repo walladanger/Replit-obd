@@ -7,6 +7,7 @@ import { MaterialCommunityIcons, Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useColors } from "@/hooks/useColors";
 import { HealthReport, Vehicle } from "@/context/OBDContext";
+import { useSettings } from "@/context/SettingsContext";
 
 interface ReportCardProps {
   report: HealthReport;
@@ -18,7 +19,9 @@ interface ReportCardProps {
 export function ReportCard({ report, vehicle, onDelete, previous }: ReportCardProps) {
   const colors = useColors();
   const [expanded, setExpanded] = useState(false);
-  const [redactVin, setRedactVin] = useState(true);
+  const { settings } = useSettings();
+  const [vinOverride, setRedactVin] = useState<boolean | undefined>(undefined);
+  const redactVin = vinOverride ?? settings.redactVin;
   const [exporting, setExporting] = useState(false);
 
   const criticalCount = report.dtcs.filter((d) => d.severity === "critical").length;

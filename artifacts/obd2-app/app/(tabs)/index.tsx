@@ -182,6 +182,9 @@ export default function DashboardScreen() {
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Open settings" onPress={() => router.push("/settings")}>
+          <Text style={{ color: colors.primary, fontFamily: "Inter_600SemiBold", paddingVertical: 12 }}>Settings</Text>
+        </TouchableOpacity>
         {/* Live stream toggle */}
         <TouchableOpacity
           onPress={handleToggleStream}

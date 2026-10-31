@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Alert } from "react-native";
+import { useSettings } from "@/context/SettingsContext";
 import { assessScan, ReportStatus } from "@/services/reportStatus";
 import { clearEngineFaults } from "@/services/clearEngineFaults";
 import React, {
@@ -526,7 +527,9 @@ export function OBDProvider({ children }: { children: React.ReactNode }) {
   const [rawPidData, setRawPidData] = useState<Partial<LiveData> | null>(null);
   const [sensorUpdatedAt, setSensorUpdatedAt] = useState<Partial<Record<keyof LiveData, number>>>({});
   const [rawPidHex, setRawPidHex] = useState<Partial<Record<keyof LiveData, string>>>({});
-  const [pollIntervalMs, setPollIntervalMs] = useState<200 | 500 | 1000>(500);
+  const { settings, updateSettings } = useSettings();
+  const pollIntervalMs = settings.pollIntervalMs;
+  const setPollIntervalMs = (value: 200 | 500 | 1000) => updateSettings({ pollIntervalMs: value });
   const [isLiveStreaming, setIsLiveStreaming] = useState(false);
   const [ecuScanResults, setEcuScanResults] = useState<EcuScanEntry[]>([]);
   const [isSystemScanning, setIsSystemScanning] = useState(false);
